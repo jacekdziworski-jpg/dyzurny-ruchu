@@ -1,5 +1,5 @@
 "use strict";
-const S = window.Store, L = window.Logic, LIB = window.STATIONS, LATE = 60000;
+const S = window.Store, L = window.Logic, LIB = window.STATIONS, TYPES = window.TYPES, LATE = 60000;
 const DRIVERS = false; // rola maszynisty jest na razie wyłączona; true przywraca ją w całej aplikacji
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -25,6 +25,11 @@ const lineBusy = (a, b, lt, skip) => {
 const noWay = (c, skip) => lineBusy(c.from, c.to, c.lt, skip) || full(c.to, true, skip); // dlaczego nie można dać drogi
 const taken = (st, tr, skip) => { const o = tr && L.onTrack(ev.trains, st, tr, skip); return o ? `Tor ${tr} jest zajęty przez pociąg ${o.no}. Wybierz inny tor.` : ""; };
 const trains = () => Object.entries((ev && ev.trains) || {}).map(([k, t]) => ({ ...t, id: k })).sort((a, b) => a.no.localeCompare(b.no, "pl", { numeric: true }));
+// pełna nazwa pociągu: numer, typ, lokomotywa, np. "10001 IC EU07"; starsze pociągi mogą nie mieć typu ani lokomotywy
+const nm = t => [t.no, t.typ, t.loc].filter(Boolean).join(" ");
+const typName = t => (TYPES.find(x => x[0] === t.typ) || [])[1] || "";
+const about = t => [typName(t), t.note].filter(Boolean).join(", ");
+const locos = () => (ev && ev.locos ? Object.values(ev.locos) : window.LOCOS);
 const late = t => t && S.now() - t > LATE;
 const ago = t => { const s = Math.max(0, Math.round((S.now() - t) / 1000)); return s < 60 ? s + " s" : Math.floor(s / 60) + " min"; };
 
@@ -87,18 +92,18 @@ function stationSvg(st) {
   const tr = (LIB[st] || { tracks: [] }).tracks, nar = innerWidth < 600, W = nar ? 440 : 700, lx = nar ? W / 2 - 62 : W / 2 - 129, bx = nar ? W / 2 + 38 : W / 2 + 20, gap = 46, H = tr.length * gap + 24;
   const mi = Math.max(0, tr.findIndex(t => t[1] === "main")), y = i => 34 + i * gap;
   const deep = Math.max(1, mi, tr.length - 1 - mi), q = Math.min(nar ? 26 : 45, (lx - 105) / deep); // przy wielu torach stromiej, żeby każdy sięgał opisu
-  const occ = {}; trains().forEach(t => { if (t.at && t.at.st === st) (occ[t.at.tr] = occ[t.at.tr] || []).push(t.no); });
-  let s = "";
+  const occ = {}; trains().forEach(t => { if (t.at && t.at.st === st) (occ[t.at.tr] = occ[t.at.tr] || []).push(nm(t)); });
+  let s = "", tags = "";
   tr.forEach(([n, k, note], i) => {
     const d = Math.abs(i - mi), x0 = 40 + d * q, x1 = W - 40 - d * q, from = i < mi ? i + 1 : i - 1, o = occ[n], c = o ? "#ff7a5c" : "#d9e4df";
     const join = Math.max(x0 - 6, d > 1 ? x0 + 34 - q : 0);
     const p = k === "main" ? `M10 ${y(i)}H${W - 10}` : `M${join} ${y(from)}L${x0 + 30} ${y(i)}H${k === "dead" ? x1 - (nar ? 35 : 60) : x1 - 30}` + (k === "dead" ? `m0 -9v18` : `L${W - join} ${y(from)}`);
     s += `<path d="${p}" fill="none" stroke="${c}" stroke-width="5" stroke-linejoin="round"/>`;
     s += `<rect x="${lx - 31}" y="${y(i) - 14}" width="62" height="28" rx="4" fill="#1d2b28"/><text x="${lx}" y="${y(i) + 6}" fill="#d9e4df" font-size="17" text-anchor="middle">tor ${esc(n)}</text>`;
-    if (o) { const label = o.join(", "), w = Math.max(80, label.length * 12 + 24); s += `<rect x="${bx - w / 2}" y="${y(i) - 16}" width="${w}" height="32" rx="5" fill="#ff7a5c"/><text x="${bx}" y="${y(i) + 7}" text-anchor="middle" font-size="20" font-weight="700" fill="#1d1210">${esc(label)}</text>`; }
+    if (o) { const label = o.join(", "), l0 = lx + 38, fs = Math.min(20, (W - 12 - l0 - 20) / (label.length * .62)), w = Math.max(80, label.length * fs * .62 + 20), cx = Math.max(bx, l0 + w / 2); tags += `<rect x="${cx - w / 2}" y="${y(i) - 16}" width="${w}" height="32" rx="5" fill="#ff7a5c"/><text x="${cx}" y="${y(i) + 7}" text-anchor="middle" font-size="${fs}" font-weight="700" fill="#1d1210">${esc(label)}</text>`; }
     else if (note) { const w = note.length * 7.5 + 12; s += `<rect x="${bx - w / 2}" y="${y(i) - 11}" width="${w}" height="22" fill="#1d2b28"/><text x="${bx}" y="${y(i) + 5}" text-anchor="middle" font-size="14" fill="#9db3ab">${esc(note)}</text>`; }
   });
-  return `<div class="plan"><svg viewBox="0 0 ${W} ${H + 12}" role="img" aria-label="Schemat: ${esc(stName(st))}">${s}</svg></div>`;
+  return `<div class="plan"><svg viewBox="0 0 ${W} ${H + 12}" role="img" aria-label="Schemat: ${esc(stName(st))}">${s}${tags}</svg></div>`;
 }
 // położenie stacji na podglądzie układu: [kolumna, wiersz]
 function netPos() {
@@ -115,13 +120,13 @@ function netPos() {
 // pociągi na torze szlakowym: w drodze (go = true) albo ze zgodą, jeszcze przed odjazdem; to = dokąd jadą
 const onTrackLine = (a, b, lt) => L.onLine(ev.trains, a, b, lt).map(t => {
   const go = !!t.leg && [a, b].includes(t.leg.from) && [a, b].includes(t.leg.to) && (t.leg.lt || 1) === lt;
-  return { no: t.no, go, to: go ? t.leg.to : t.clr.to };
+  return { no: t.no, nm: nm(t), go, to: go ? t.leg.to : t.clr.to };
 });
 const GO = "#ff7a5c", CLR = "#ffd27a"; // w drodze, zgoda
 // tabliczka z numerem pociągu i strzałką obróconą o "deg" stopni (0 = w prawo)
-function tag(x, y, o, deg) {
-  const w = o.no.length * 11.5 + 44, back = Math.abs(deg) > 90, ax = back ? x - w / 2 + 18 : x + w / 2 - 18, c = o.go ? GO : CLR;
-  return `<g data-line="${esc(o.no)}"><rect x="${x - w / 2}" y="${y - 15}" width="${w}" height="30" rx="5" fill="${c}"/><text x="${x + (back ? 12 : -12)}" y="${y + 7}" text-anchor="middle" font-size="19" font-weight="700" fill="#1d1210">${esc(o.no)}</text><path d="M-9 -8L9 0L-9 8Z" transform="translate(${ax} ${y}) rotate(${deg})" fill="#1d1210"/></g>`;
+function tag(x, y, o, deg, txt = o.no) {
+  const w = txt.length * 11.5 + 44, back = Math.abs(deg) > 90, ax = back ? x - w / 2 + 18 : x + w / 2 - 18, c = o.go ? GO : CLR;
+  return `<g data-line="${esc(o.no)}"><rect x="${x - w / 2}" y="${y - 15}" width="${w}" height="30" rx="5" fill="${c}"/><text x="${x + (back ? 12 : -12)}" y="${y + 7}" text-anchor="middle" font-size="19" font-weight="700" fill="#1d1210">${esc(txt)}</text><path d="M-9 -8L9 0L-9 8Z" transform="translate(${ax} ${y}) rotate(${deg})" fill="#1d1210"/></g>`;
 }
 // szlaki dochodzące do stacji: sąsiad po tej samej stronie co na podglądzie układu
 function linesSvg(st) {
@@ -133,7 +138,7 @@ function linesSvg(st) {
     const x1 = x0 + half - 10, y = 44 + i * gap, a = x0 + 10, oc = onTrackLine(st, n.st, n.lt), c = oc.length ? (oc.some(o => o.go) ? GO : CLR) : "#d9e4df", names = [stName(n.st), stName(st)]; if (k) names.reverse();
     s += `<text x="${a}" y="${y - 17}" fill="#d9e4df" font-size="15">${esc(names[0])}</text><text x="${x1}" y="${y - 17}" fill="#d9e4df" font-size="15" text-anchor="end">${esc(names[1])}</text>` + (n.n > 1 ? `<text x="${(a + x1) / 2}" y="${y - 19}" fill="#9db3ab" font-size="13" text-anchor="middle">tor ${n.lt}</text>` : "");
     s += `<path d="M${a} ${y}H${x1}M${a} ${y - 8}v16M${x1} ${y - 8}v16" stroke="${c}" stroke-width="5" fill="none"${oc.length && !oc.some(o => o.go) ? ' stroke-dasharray="12 7"' : ""}/>`;
-    oc.forEach((o, q) => { s += tag((a + x1) / 2 + (q - (oc.length - 1) / 2) * 115, y, o, (o.to === st) === !k ? 0 : 180); });
+    oc.forEach((o, q) => { s += tag((a + x1) / 2 + (q - (oc.length - 1) / 2) * 115, y, o, (o.to === st) === !k ? 0 : 180, oc.length > 1 ? o.no : o.nm); });
   };
   side[0].forEach((n, i) => row(n, 0, 0, i)); side[1].forEach((n, i) => row(n, 1, one ? 0 : half, one ? side[0].length + i : i));
   const H = (one ? side[0].length + side[1].length : Math.max(side[0].length, side[1].length)) * gap + 10;
@@ -172,7 +177,7 @@ const V = {
     const st = me.st, all = trains(), nb = L.neighbours(ev.lines, st), tr = (LIB[st] || { tracks: [] }).tracks;
     const ask = all.filter(t => t.clr && t.clr.to === st && t.clr.s === "asked"), inc = all.filter(t => t.leg && t.leg.to === st),
       soon = all.filter(t => t.clr && t.clr.to === st && t.clr.s === "granted"), here = all.filter(t => t.at && t.at.st === st), out = all.filter(t => t.leg && t.leg.from === st);
-    const num = t => `<div class="top"><span><span class="num">${esc(t.no)}</span> ${esc(t.note)}</span><span class="muted">${esc(t.driver)}</span></div>`;
+    const num = t => `<div class="top"><span><span class="num">${esc(nm(t))}</span> ${esc(about(t))}</span><span class="muted">${esc(t.driver)}</span></div>`;
     const lt = (a, b, n) => (nb.find(x => x.st === (a === st ? b : a)) || {}).n > 1 ? `, tor szlakowy ${n}` : "";
     const onward = t => {
       const c = t.clr;
@@ -198,7 +203,7 @@ const V = {
     ${soon.map(t => `<div class="train">${num(t)}<p class="muted">Dałeś zgodę: ${esc(stName(t.clr.from))}. Czeka na odjazd.</p></div>`).join("")}
     ${ask.length + inc.length + soon.length ? "" : `<div class="empty">Nic nie nadjeżdża.</div>`}</div></section>
     <section><h2>Na stacji</h2><div class="list">
-    ${here.map(t => `<div class="train ${cls(t)}">${num(t)}<label>Stoi na <select data-act2="track" data-id="${esc(t.id)}">${[["", "tor nieokreślony"], ...tr.map(t => [t[0], trName(t)])].map(o => `<option value="${esc(o[0])}" ${o[0] === t.at.tr ? "selected" : ""}>${esc(o[1])}</option>`).join("")}</select></label>${onward(t)}<div>${btn("finish", "Zakończ bieg pociągu", "link", { id: t.id })}</div></div>`).join("") || `<div class="empty">Brak pociągów na stacji.</div>`}
+    ${here.map(t => `<div class="train ${cls(t)}">${num(t)}<label>Stoi na <select data-act2="track" data-id="${esc(t.id)}">${[["", "tor nieokreślony"], ...tr.map(t => [t[0], trName(t)])].map(o => `<option value="${esc(o[0])}" ${o[0] === t.at.tr ? "selected" : ""}>${esc(o[1])}</option>`).join("")}</select></label>${onward(t)}${t.typ && t.loc ? "" : `<p class="warn">Uzupełnij typ i lokomotywę tego pociągu.</p>`}<div class="row">${btn("edit", "Zmień typ lub lokomotywę", "link", { id: t.id })}${btn("finish", "Zakończ bieg pociągu", "link", { id: t.id })}</div>${editBox(t)}</div>`).join("") || `<div class="empty">Brak pociągów na stacji.</div>`}
     ${out.map(t => `<div class="train ${!t.leg.ack ? (late(t.leg.t) ? "late" : "wait") : ""}">${num(t)}<p>Odjechał do: <b>${esc(stName(t.leg.to))}</b> (${ago(t.leg.t)})</p><p class="${t.leg.ack ? "ok" : ""}">${t.leg.ack ? "Odjazd potwierdzony, w drodze." : "Czekam na potwierdzenie."}</p></div>`).join("")}
     </div></section>
     <section class="full"><h2>Wprowadź pociąg na tę stację</h2>${readyForm(st)}</section>${soundBox()}</main>`;
@@ -207,7 +212,7 @@ const V = {
     const mine = trains().filter(t => t.driver === me.name && L.state(t) !== "plan");
     const desc = t => t.at ? `Stoi: ${stName(t.at.st)}${t.at.tr ? ", tor " + t.at.tr : ""}` : `W drodze: ${stName(t.leg.from)} → ${stName(t.leg.to)}`;
     const sig = t => { const c = t.clr; return !c ? (t.at ? "Czekaj na dyżurnego." : "") : c.s === "granted" ? `<span class="ok">Droga wolna do: ${esc(stName(c.to))}. Ruszaj na polecenie dyżurnego.</span>` : c.s === "asked" ? `Dyżurny pyta o drogę do: ${esc(stName(c.to))}.` : `<span class="warn">Odmowa: ${esc(stName(c.to))}. Czekaj.</span>`; };
-    return head(me.name, "Maszynista", "leave") + `<main class="desk"><section><h2>Moje pociągi</h2><div class="list">${mine.map(t => `<div class="train"><span><span class="num">${esc(t.no)}</span> ${esc(t.note)}</span><p>${esc(desc(t))}</p><p>${sig(t)}</p></div>`).join("") || `<div class="empty">Nie masz jeszcze pociągu na makiecie. Zgłoś go w formularzu.</div>`}</div></section><section><h2>Zgłoś gotowy pociąg</h2>${readyForm(null)}</section>${soundBox()}</main>`;
+    return head(me.name, "Maszynista", "leave") + `<main class="desk"><section><h2>Moje pociągi</h2><div class="list">${mine.map(t => `<div class="train"><span><span class="num">${esc(nm(t))}</span> ${esc(about(t))}</span><p>${esc(desc(t))}</p><p>${sig(t)}</p></div>`).join("") || `<div class="empty">Nie masz jeszcze pociągu na makiecie. Zgłoś go w formularzu.</div>`}</div></section><section><h2>Zgłoś gotowy pociąg</h2>${readyForm(null)}</section>${soundBox()}</main>`;
   },
   login: () => head("Panel administratora", "", "home") + `<main class="narrow"><section><label>E-mail ${inp("email", 'type="email" autocomplete="username"')}</label><p></p><label>Hasło <input id="pw" type="password" autocomplete="current-password"></label><p></p>${btn("login", "Zaloguj", "pri")}</section></main>`,
   events: () => head("Imprezy", "Panel administratora", "home") + `<main class="narrow"><section>${Object.entries(events || {}).sort((a, b) => (b[1].meta?.t || 0) - (a[1].meta?.t || 0)).map(([k, e]) => `<div class="item"><span><b>${esc(e.meta?.name)}</b><br><span class="muted">Kod: ${esc(k)}</span></span>${btn("open", "Otwórz", "", { id: k })}</div>`).join("") || `<div class="empty">Nie ma jeszcze żadnej imprezy.</div>`}</section>
@@ -219,8 +224,8 @@ const V = {
       layout: () => `<section><h2>Stacje</h2>${st.map(s => `<div class="item"><span>${esc(stName(s))}</span>${ui.del === s ? "" : btn("delst", "Usuń", "no", { id: s })}</div>${ui.del === s ? delBox(s) : ""}`).join("")}${(() => { const o = Object.keys(LIB).filter(k => !st.includes(k)).map(k => [k, LIB[k].name]); return o.length ? `<div class="row"><label>Z biblioteki ${sel("addst", o)}</label>${btn("addst", "Dodaj stację")}</div>` : ""; })()}</section>
       <section><h2>Szlaki</h2>${Object.entries(ev.lines || {}).map(([k, l]) => `<div class="item"><span>${esc(stName(l.a))} – ${esc(stName(l.b))}${l.n > 1 ? " (dwutorowy)" : ""}</span>${btn("delln", "Usuń", "no", { id: k })}</div>`).join("")}${so.length > 1 ? `<div class="row"><label>Od ${sel("la", so)}</label><label>Do ${sel("lb", so)}</label><label>Tory ${sel("ln", [["1", "jeden"], ["2", "dwa"]])}</label>${btn("addln", "Dodaj szlak")}</div>` : `<p class="muted">Dodaj co najmniej dwie stacje.</p>`}</section><section class="full"><h2>Podgląd układu</h2>${netSvg() || `<div class="empty">Pusto.</div>`}</section>`,
       people: () => `<section class="full"><h2>Kto dziś co robi</h2>${people().map(([k, p]) => { const c = (ev.people || {})[k], v = !c ? "" : c.role === "disp" ? "disp:" + c.st : "driver"; return `<div class="row"><label>${esc(p.name)} <select data-act2="role" data-id="${esc(k)}">${[["", "nie bierze udziału"], ...(DRIVERS || v === "driver" ? [["driver", "Maszynista" + (DRIVERS ? "" : " (wyłączony)")]] : []), ...so.map(o => ["disp:" + o[0], "Dyżurny: " + o[1]])].map(o => `<option value="${esc(o[0])}" ${o[0] === v ? "selected" : ""}>${esc(o[1])}</option>`).join("")}</select></label>${btn("delros", "Usuń z listy", "no", { id: k })}</div>`; }).join("") || `<div class="empty">Stała lista osób jest pusta.</div>`}${so.length ? "" : `<p class="muted">Aby wybrać dyżurnych, najpierw dodaj stacje w zakładce Układ.</p>`}<div class="row"><label>Dopisz do stałej listy (kilka imion oddziel przecinkami) ${inp("rosname", 'maxlength="300" autocomplete="off"')}</label>${btn("addros", "Dopisz", "pri")}</div></section><section><h2>Uczestnicy</h2>${Object.entries(ev.people || {}).map(([k, p]) => `<div class="item"><span><b>${esc(p.name)}</b><br><span class="muted">${p.role === "disp" ? "Dyżurny: " + esc(stName(p.st)) : "Maszynista" + (DRIVERS ? "" : " (wyłączony)")}</span></span>${btn("delpp", "Usuń", "no", { id: k })}</div>`).join("") || `<div class="empty">Nikogo jeszcze nie ma.</div>`}</section><section><h2>Dodaj gościa tylko na tę imprezę</h2><label>Imię ${inp("pname", 'maxlength="40"')}</label><div class="row">${DRIVERS ? `<label>Rola ${sel("prole", [["disp", "Dyżurny"], ["driver", "Maszynista"]])}</label>` : (ui.prole = "disp", "")}${ui.prole === "disp" ? `<label>Stacja ${sel("pst", so)}</label>` : ""}</div><p></p>${btn("addpp", "Dodaj", "pri")}</section>`,
-      trains: () => `<section><h2>Lista pociągów</h2>${trains().map(t => `<div class="item"><span><b>${esc(t.no)}</b> ${esc(t.note)}</span>${btn("deltr", "Usuń", "no", { id: t.id })}</div>`).join("") || `<div class="empty">Lista jest pusta.</div>`}</section><section><h2>Dodaj pociągi</h2><label>Jeden w wierszu: numer, potem opis <textarea data-f="bulk" rows="8" placeholder="1234 osobowy&#10;44012 towarowy">${esc(ui.bulk)}</textarea></label><p></p>${btn("bulk", "Dodaj do listy", "pri")}</section>`,
-      live: () => { const on = Object.values(ev.presence || {}); return `<section class="full">${netSvg()}</section><section><h2>Pociągi na makiecie</h2>${trains().filter(t => L.state(t) !== "plan").map(t => `<div class="item"><span><b>${esc(t.no)}</b> ${esc(t.driver)}<br><span class="muted">${esc(t.at ? stName(t.at.st) + (t.at.tr ? ", tor " + t.at.tr : "") : stName(t.leg.from) + " → " + stName(t.leg.to))}</span></span>${btn("finish", "Zdejmij", "no", { id: t.id })}</div>`).join("") || `<div class="empty">Makieta jest pusta.</div>`}</section><section><h2>Połączeni</h2><p>${S.demo ? "Niedostępne w trybie demo." : esc(on.map(o => o.name).join(", ") || "Nikt.")}</p><h2>Dziennik</h2>${Object.values(ev.log || {}).sort((a, b) => b.t - a.t).slice(0, 40).map(l => `<div class="item"><span>${esc(l.m)}</span><span class="muted">${new Date(l.t).toLocaleTimeString("pl", { hour: "2-digit", minute: "2-digit" })}</span></div>`).join("") || `<p class="muted">Jeszcze nic się nie wydarzyło.</p>`}</section>`; }
+      trains: () => `<section><h2>Lista pociągów</h2>${trains().map(t => `<div class="item"><span><b>${esc(nm(t))}</b> ${esc(about(t))}</span><span class="row" style="flex-wrap:nowrap">${btn("edit", t.typ && t.loc ? "Zmień" : "Uzupełnij", "", { id: t.id })}${btn("deltr", "Usuń", "no", { id: t.id })}</span></div>${editBox(t)}`).join("") || `<div class="empty">Lista jest pusta.</div>`}</section><section><h2>Dodaj pociąg</h2><div class="row"><label>Numer ${inp("ano", NUM)}</label>${nameSel("a", {})}${btn("addtr", "Dodaj", "pri")}</div><p></p><label>Albo kilka naraz, każdy w osobnym wierszu: numer, typ, lokomotywa <textarea data-f="bulk" rows="6" placeholder="10001 IC EU07&#10;44012 TM ET22">${esc(ui.bulk)}</textarea></label><p></p>${btn("bulk", "Dodaj wszystkie")}</section><section class="full"><h2>Baza lokomotyw</h2><p class="muted">Ta lista jest wspólna dla wszystkich imprez.</p><p>${esc(locos().join(", "))}</p><div class="row"><label>Dopisz lokomotywę (kilka oddziel przecinkami) ${inp("locname", 'maxlength="300" autocomplete="off"')}</label>${btn("addloc", "Dopisz", "pri")}</div><p></p><div class="row"><label>Usuń z bazy ${sel("lsel", locos().map(l => [l, l]))}</label>${btn("delloc", "Usuń", "no")}</div></section>`,
+      live: () => { const on = Object.values(ev.presence || {}); return `<section class="full">${netSvg()}</section><section><h2>Pociągi na makiecie</h2>${trains().filter(t => L.state(t) !== "plan").map(t => `<div class="item"><span><b>${esc(nm(t))}</b> ${esc(t.driver)}<br><span class="muted">${esc(t.at ? stName(t.at.st) + (t.at.tr ? ", tor " + t.at.tr : "") : stName(t.leg.from) + " → " + stName(t.leg.to))}</span></span>${btn("finish", "Zdejmij", "no", { id: t.id })}</div>`).join("") || `<div class="empty">Makieta jest pusta.</div>`}</section><section><h2>Połączeni</h2><p>${S.demo ? "Niedostępne w trybie demo." : esc(on.map(o => o.name).join(", ") || "Nikt.")}</p><h2>Dziennik</h2>${Object.values(ev.log || {}).sort((a, b) => b.t - a.t).slice(0, 40).map(l => `<div class="item"><span>${esc(l.m)}</span><span class="muted">${new Date(l.t).toLocaleTimeString("pl", { hour: "2-digit", minute: "2-digit" })}</span></div>`).join("") || `<p class="muted">Jeszcze nic się nie wydarzyło.</p>`}</section>`; }
     };
     return head(ev.meta.name, "Kod imprezy: " + code, "toevents") + `<main class="desk"><nav class="full">${tabs.map(t => `<button type="button" data-act="tab" data-id="${t[0]}" aria-current="${t[0] === tab}">${t[1]}</button>`).join("")}</nav>${B[tab]()}</main>`;
   },
@@ -232,11 +237,22 @@ function delBox(st) {
   const where = t => t.at ? "stoi na tej stacji" : `w drodze ${stName(t.leg.from)} → ${stName(t.leg.to)}`, disp = Object.values(ev.people || {}).filter(p => p.st === st).map(p => p.name);
   return `<div class="train late" style="animation:none"><p class="warn">Usunąć stację ${esc(stName(st))}?</p>${off.length ? `<p>Zejdą z makiety i wrócą na listę pociągów:</p><ul>${off.map(t => `<li><b>${esc(t.no)}</b> ${esc(where(t))}</li>`).join("")}</ul>` : ""}${clr.length ? `<p>Zostaną na swoim miejscu, ale stracą pytanie lub zgodę na drogę:</p><ul>${clr.map(t => `<li><b>${esc(t.no)}</b></li>`).join("")}</ul>` : ""}<p>Znikną też szlaki tej stacji${disp.length ? ` i rola dyżurnego: ${esc(disp.join(", "))}` : ""}.</p><div class="row">${btn("delstok", "Usuń stację", "no", { id: st })}${btn("delstno", "Anuluj")}</div></div>`;
 }
+const NUM = 'inputmode="numeric" maxlength="6" autocomplete="off"';
+// listy wyboru typu i lokomotywy; "p" to początek nazw pól formularza, t = pociąg, którego dane pokazać na start
+function nameSel(p, t) {
+  for (const [k, v] of [["typ", t.typ], ["loc", t.loc]]) if (ui[p + k] === undefined) ui[p + k] = v || "";
+  const ls = locos(), l = t.loc && !ls.includes(t.loc) ? [t.loc, ...ls] : ls;
+  return `<label>Typ pociągu ${sel(p + "typ", [["", "wybierz"], ...TYPES.map(x => [x[0], x[0] + " – " + x[1]])])}</label><label>Lokomotywa ${sel(p + "loc", [["", "wybierz"], ...l.map(x => [x, x])])}</label>`;
+}
+const editBox = t => ui.ed !== t.id ? "" : `<div class="train"><b>Pociąg ${esc(t.no)}</b><div class="row">${nameSel("e", t)}</div><div class="row">${btn("editok", "Zapisz", "pri", { id: t.id })}${btn("editno", "Anuluj")}</div></div>`;
+const clearName = p => { delete ui[p + "typ"]; delete ui[p + "loc"]; };
+// czego brakuje w nazwie pociągu; pusty, gdy wszystko jest
+const badName = (no, typ, loc) => !/^\d{1,6}$/.test(no) ? "Numer pociągu to same cyfry, najwyżej 6." : !TYPES.some(x => x[0] === typ) ? "Wybierz typ pociągu z listy." : !loc ? "Wybierz lokomotywę z listy." : "";
 function readyForm(st) {
   const free = trains().filter(t => L.state(t) === "plan"), so = Object.keys(ev.stations || {}).map(s => [s, stName(s)]);
   if (!so.length) return `<div class="empty">Administrator nie ustawił jeszcze stacji.</div>`;
-  const pick = sel("rt", [...free.map(t => [t.id, t.no + (t.note ? " " + t.note : "")]), ["new", "Inny numer…"]]), stSel = st ? "" : `<label>Stacja ${sel("rst", so)}</label>`, s = st || ui.rst;
-  return `<div class="row"><label>Pociąg ${pick}</label>${ui.rt === "new" ? `<label>Numer ${inp("rno", 'maxlength="20" autocomplete="off"')}</label>` : ""}${stSel}<label>Tor ${sel("rtr", [["", "nie wiem"], ...((LIB[s] || { tracks: [] }).tracks.map(t => [t[0], trName(t)]))])}</label>${btn("ready", "Pociąg gotowy", "pri", { st: st || "" })}</div>`;
+  const pick = sel("rt", [...free.map(t => [t.id, nm(t) + (t.typ || !t.note ? "" : " " + t.note)]), ["new", "Nowy pociąg…"]]), old = free.find(t => t.id === ui.rt), ask = !old || !old.typ || !old.loc, stSel = st ? "" : `<label>Stacja ${sel("rst", so)}</label>`, s = st || ui.rst;
+  return `<div class="row"><label>Pociąg ${pick}</label>${ui.rt === "new" ? `<label>Numer ${inp("rno", NUM)}</label>` : ""}${ask ? nameSel("r", old || {}) : ""}${stSel}<label>Tor ${sel("rtr", [["", "nie wiem"], ...((LIB[s] || { tracks: [] }).tracks.map(t => [t[0], trName(t)]))])}</label>${btn("ready", "Pociąg gotowy", "pri", { st: st || "" })}</div>`;
 }
 
 function render() {
@@ -314,8 +330,16 @@ const A = {
   _events() { if (stopRos) stopRos(); stopRos = S.watch("roster", v => { roster = v; if (screen === "admin") soft(); }, () => {}); if (stopEvs) stopEvs(); stopEvs = S.watch("events", v => { events = v; if (screen === "events") soft(); }, () => toast("To konto nie ma uprawnień administratora.")); go("events"); },
   toevents() { if (stopEv) stopEv(); stopEv = null; A._events(); },
   open(d) { ui.tab = "layout"; ui.del = null; watchEvent(d.id, () => go("admin")); },
-  async newev() { const n = (ui.evname || "").trim(); if (!n) return toast("Wpisz nazwę imprezy."); const ab = "ABCDEFGHJKLMNPRSTUWXYZ23456789", r = crypto.getRandomValues(new Uint32Array(6)), c = [...r].map(x => ab[x % ab.length]).join(""); await S.set(`events/${c}/meta`, { name: n, t: S.now() }); ui.evname = ""; A.open({ id: c }); },
-  tab(d) { ui.tab = d.id; ui.del = null; render(); },
+  async newev() { const n = (ui.evname || "").trim(); if (!n) return toast("Wpisz nazwę imprezy."); const ab = "ABCDEFGHJKLMNPRSTUWXYZ23456789", r = crypto.getRandomValues(new Uint32Array(6)), c = [...r].map(x => ab[x % ab.length]).join(""); const last = Object.values(events || {}).filter(e => e.locos).sort((a, b) => (b.meta?.t || 0) - (a.meta?.t || 0))[0]; await S.update(`events/${c}`, { meta: { name: n, t: S.now() }, locos: last ? last.locos : null }); ui.evname = ""; A.open({ id: c }); },
+  edit(d) { clearName("e"); ui.ed = d.id; render(); },
+  editno() { ui.ed = null; render(); },
+  async editok(d) { const t = ev.trains[d.id], typ = ui.etyp, loc = ui.eloc, err = !typ || !loc ? "Wybierz typ i lokomotywę z listy." : ""; if (err || !t) return toast(err || "Tego pociągu już nie ma."); await move(d.id, x => ({ ...x, typ, loc }), `teraz ${nm({ ...t, typ, loc })}`); ui.ed = null; render(); },
+  async addtr() { const no = (ui.ano || "").trim(), err = badName(no, ui.atyp, ui.aloc) || (trains().some(t => t.no === no) ? "Pociąg o tym numerze już jest na liście." : ""); if (err) return toast(err); await S.set(P("trains/" + id()), { no, typ: ui.atyp, loc: ui.aloc, note: "" }); ui.ano = ""; render(); },
+  // baza lokomotyw jest zapisana w każdej imprezie, bo tylko imprezę mogą czytać dyżurni
+  async _locos(list) { const u = {}; new Set([...Object.keys(events || {}), code]).forEach(c => { u[c + "/locos"] = list; }); await S.update("events", u); render(); },
+  async addloc() { const l = [...locos()], add = (ui.locname || "").split(/[,;\n]/).map(x => x.trim().slice(0, 12)).filter(x => x && !/\s/.test(x)); let n = 0; add.forEach(x => { if (!l.some(y => y.toLowerCase() === x.toLowerCase())) { l.push(x); n++; } }); if (!n) return toast("Wpisz typ, którego nie ma jeszcze na liście, bez spacji, np. EU07."); ui.locname = ""; await A._locos(l); },
+  delloc() { const l = locos().filter(x => x !== ui.lsel); if (!l.length) return toast("Na liście musi zostać co najmniej jedna lokomotywa."); return A._locos(l); },
+  tab(d) { ui.tab = d.id; ui.del = ui.ed = null; render(); },
   addst() { return S.set(P("stations/" + ui.addst), true); },
   delst(d) { if (trains().some(t => L.evict(t, d.id).length)) { ui.del = d.id; return render(); } return A.delstok(d); },
   delstno() { ui.del = null; render(); },
@@ -332,12 +356,23 @@ const A = {
   async addros() { const have = new Set(people().map(p => p[1].name.toLowerCase())), u = {}; (ui.rosname || "").split(/[,;\n]/).map(n => n.trim().slice(0, 40)).forEach(n => { if (!n || have.has(n.toLowerCase())) return; have.add(n.toLowerCase()); u[id()] = { name: n }; }); if (!Object.keys(u).length) return toast("Wpisz imię, którego nie ma jeszcze na liście."); await S.update("roster", u); ui.rosname = ""; render(); },
   delros: d => S.remove("roster/" + d.id),
   delpp: d => S.remove(P("people/" + d.id)), deltr: d => { if (L.state(ev.trains[d.id]) !== "plan") return toast("Ten pociąg jest na makiecie. Zdejmij go w zakładce Podgląd."); return S.remove(P("trains/" + d.id)); },
-  async bulk() { const have = new Set(trains().map(t => t.no)), u = {}; let dup = 0; (ui.bulk || "").split("\n").forEach(l => { const m = /^\s*([^\s,;]{1,20})[\s,;]*(.*)$/.exec(l); if (!m) return; if (have.has(m[1])) return dup++; have.add(m[1]); u["trains/" + id()] = { no: m[1], note: m[2].trim().slice(0, 80) }; }); const n = Object.keys(u).length; if (n) await S.update("events/" + code, u); ui.bulk = ""; toast(`Dodano: ${n}${dup ? `, pominięto powtórzone: ${dup}` : ""}`); render(); },
+  async bulk() {
+    const have = new Set(trains().map(t => t.no)), u = {}, bad = []; let dup = 0;
+    (ui.bulk || "").split("\n").forEach(l => {
+      if (!l.trim()) return; const [no, ty = "", lo = "", ...rest] = l.trim().split(/[\s,;]+/);
+      const typ = (TYPES.find(x => x[0].toLowerCase() === ty.toLowerCase()) || [])[0], loc = locos().find(x => x.toLowerCase() === lo.toLowerCase());
+      if (badName(no, typ, loc)) return bad.push(l); if (have.has(no)) return dup++; have.add(no); u["trains/" + id()] = { no, typ, loc, note: rest.join(" ").slice(0, 80) };
+    });
+    const n = Object.keys(u).length; if (n) await S.update("events/" + code, u); ui.bulk = bad.join("\n");
+    toast(`Dodano: ${n}${dup ? `, pominięto powtórzone: ${dup}` : ""}${bad.length ? `. Do poprawy: ${bad.length}. Sprawdź numer, typ i lokomotywę.` : ""}`); render();
+  },
   async ready(d) {
     const err = full(d.st || ui.rst, true) || taken(d.st || ui.rst, ui.rtr); if (err) return toast(err);
     const st = d.st || ui.rst, tr = ui.rtr, drv = me.role === "driver" ? me.name : null; let tid = ui.rt;
-    if (tid === "new") { const no = (ui.rno || "").trim(); if (!no) return toast("Wpisz numer pociągu."); const x = trains().find(t => t.no === no); if (x && L.state(x) !== "plan") return toast("Pociąg o tym numerze jest już na makiecie."); if (x) tid = x.id; else { tid = id(); await S.set(P("trains/" + tid), { no, note: "" }); ev.trains = ev.trains || {}; ev.trains[tid] = ev.trains[tid] || { no }; } }
-    await move(tid, t => L.ready(t, st, tr, drv), "gotowy, " + stName(st)); ui.rno = ""; ui.rt = null; render();
+    const old = ev.trains && ev.trains[tid], known = old && old.typ && old.loc, typ = known ? old.typ : ui.rtyp, loc = known ? old.loc : ui.rloc;
+    if (tid !== "new" && !(typ && loc)) return toast("Wybierz typ i lokomotywę z listy.");
+    if (tid === "new") { const no = (ui.rno || "").trim(), bad = badName(no, typ, loc); if (bad) return toast(bad); const x = trains().find(t => t.no === no); if (x && L.state(x) !== "plan") return toast("Pociąg o tym numerze jest już na makiecie."); if (x) tid = x.id; else { tid = id(); await S.set(P("trains/" + tid), { no, typ, loc, note: "" }); ev.trains = ev.trains || {}; ev.trains[tid] = ev.trains[tid] || { no, typ, loc }; } }
+    await move(tid, t => { const n = L.ready(t, st, tr, drv); return n && typ && loc ? { ...n, typ, loc } : n; }, "gotowy, " + stName(st)); ui.rno = ""; ui.rt = null; clearName("r"); render();
   },
   ask: d => { const to = ui["to_" + d.id], n = L.neighbours(ev.lines, me.st).find(x => x.st === to), ps = ui["ps_" + d.id], lt = n && n.n > 1 ? +ui["lt_" + d.id] : 1, err = !n ? "Tego szlaku już nie ma. Wybierz inny kierunek." : lineBusy(me.st, to, lt, d.id); if (err) return toast(err); return move(d.id, t => L.ask(t, me.st, to, lt, ps, S.now()), `${stName(me.st)} pyta ${stName(to)}${ps ? " (przelot)" : ""}`); },
   yes: d => { const c = ev.trains[d.id] && ev.trains[d.id].clr, err = c && noWay(c, d.id); if (err) return toast(err); return move(d.id, t => L.answer(t, me.st, true, S.now()), `${stName(me.st)}: droga wolna`); },
@@ -363,7 +398,7 @@ document.addEventListener("change", e => {
     S.set(P("people/" + d.id), !v ? null : v === "driver" ? { name: n, role: "driver", st: null } : { name: n, role: "disp", st: v.slice(5) }).catch(() => { toast("Nie udało się zapisać. Sprawdź połączenie."); render(); });
   } else if (d.act2 === "track") { const v = e.target.value, err = taken(me.st, v, d.id); if (err) { toast(err); return render(); } move(d.id, t => L.track(t, me.st, v), v ? "tor " + v : ""); } else if (e.target.tagName === "SELECT") render();
 });
-document.addEventListener("keydown", e => { if (e.key !== "Enter" || e.target.tagName !== "INPUT") return; const act = { code: "join", guest: "guest", evname: "newev", pname: "addpp", rosname: "addros", rno: "ready" }[e.target.dataset.f] || (e.target.id === "pw" && "login"); if (act) { const b = $(`[data-act="${act}"]`); if (b) b.click(); } });
+document.addEventListener("keydown", e => { if (e.key !== "Enter" || e.target.tagName !== "INPUT") return; const act = { code: "join", guest: "guest", evname: "newev", pname: "addpp", rosname: "addros", ano: "addtr", locname: "addloc" }[e.target.dataset.f] || (e.target.id === "pw" && "login"); if (act) { const b = $(`[data-act="${act}"]`); if (b) b.click(); } });
 document.addEventListener("visibilitychange", () => { if (!document.hidden && me) awake(); });
 let rw = innerWidth; addEventListener("resize", () => { if (innerWidth !== rw) { rw = innerWidth; soft(); } });
 let tick = 0;
