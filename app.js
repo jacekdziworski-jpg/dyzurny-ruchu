@@ -11,6 +11,7 @@ let ev = null, code = "", me = null, screen = "start", online = true, events = n
 const ui = { code: "", tab: "layout" }; // wartości pól formularzy, przeżywają odświeżenie ekranu
 
 const stName = s => LIB[s] ? LIB[s].name : s;
+const trName = t => "tor " + t[0] + (t[2] ? ", " + t[2] : "");
 const trains = () => Object.entries((ev && ev.trains) || {}).map(([k, t]) => ({ ...t, id: k })).sort((a, b) => a.no.localeCompare(b.no, "pl", { numeric: true }));
 const late = t => t && S.now() - t > LATE;
 const ago = t => { const s = Math.max(0, Math.round((S.now() - t) / 1000)); return s < 60 ? s + " s" : Math.floor(s / 60) + " min"; };
@@ -59,17 +60,19 @@ const btn = (act, txt, cls = "", d = {}) => `<button type="button" class="${cls}
 
 /* ---------- rysunki ---------- */
 function stationSvg(st) {
-  const tr = (LIB[st] || { tracks: [] }).tracks, nar = innerWidth < 600, W = nar ? 440 : 700, q = nar ? 26 : 45, lx = nar ? W / 2 - 62 : W / 2 - 129, bx = nar ? W / 2 + 38 : W / 2 + 20, gap = 46, H = tr.length * gap + 24;
+  const tr = (LIB[st] || { tracks: [] }).tracks, nar = innerWidth < 600, W = nar ? 440 : 700, lx = nar ? W / 2 - 62 : W / 2 - 129, bx = nar ? W / 2 + 38 : W / 2 + 20, gap = 46, H = tr.length * gap + 24;
   const mi = Math.max(0, tr.findIndex(t => t[1] === "main")), y = i => 34 + i * gap;
+  const deep = Math.max(1, mi, tr.length - 1 - mi), q = Math.min(nar ? 26 : 45, (lx - 105) / deep); // przy wielu torach stromiej, żeby każdy sięgał opisu
   const occ = {}; trains().forEach(t => { if (t.at && t.at.st === st) (occ[t.at.tr] = occ[t.at.tr] || []).push(t.no); });
   let s = "";
-  tr.forEach(([n, k], i) => {
+  tr.forEach(([n, k, note], i) => {
     const d = Math.abs(i - mi), x0 = 40 + d * q, x1 = W - 40 - d * q, from = i < mi ? i + 1 : i - 1, o = occ[n], c = o ? "#ff7a5c" : "#d9e4df";
     const join = Math.max(x0 - 6, d > 1 ? x0 + 34 - q : 0);
-    const p = k === "main" ? `M10 ${y(i)}H${W - 10}` : `M${join} ${y(from)}L${x0 + 30} ${y(i)}H${k === "dead" ? x1 - 60 : x1 - 30}` + (k === "dead" ? `m0 -9v18` : `L${W - join} ${y(from)}`);
+    const p = k === "main" ? `M10 ${y(i)}H${W - 10}` : `M${join} ${y(from)}L${x0 + 30} ${y(i)}H${k === "dead" ? x1 - (nar ? 35 : 60) : x1 - 30}` + (k === "dead" ? `m0 -9v18` : `L${W - join} ${y(from)}`);
     s += `<path d="${p}" fill="none" stroke="${c}" stroke-width="5" stroke-linejoin="round"/>`;
     s += `<rect x="${lx - 31}" y="${y(i) - 14}" width="62" height="28" rx="4" fill="#1d2b28"/><text x="${lx}" y="${y(i) + 6}" fill="#d9e4df" font-size="17" text-anchor="middle">tor ${esc(n)}</text>`;
     if (o) { const label = o.join(", "), w = Math.max(80, label.length * 12 + 24); s += `<rect x="${bx - w / 2}" y="${y(i) - 16}" width="${w}" height="32" rx="5" fill="#ff7a5c"/><text x="${bx}" y="${y(i) + 7}" text-anchor="middle" font-size="20" font-weight="700" fill="#1d1210">${esc(label)}</text>`; }
+    else if (note) { const w = note.length * 7.5 + 12; s += `<rect x="${bx - w / 2}" y="${y(i) - 11}" width="${w}" height="22" fill="#1d2b28"/><text x="${bx}" y="${y(i) + 5}" text-anchor="middle" font-size="14" fill="#9db3ab">${esc(note)}</text>`; }
   });
   return `<div class="plan"><svg viewBox="0 0 ${W} ${H + 12}" role="img" aria-label="Schemat: ${esc(stName(st))}">${s}</svg></div>`;
 }
@@ -126,7 +129,7 @@ const V = {
     };
     const cls = t => { const c = t.clr; return c && c.from === st && c.s === "asked" ? (late(c.t) ? "late" : "wait") : ""; };
     const occ = n => all.find(t => t.at && t.at.st === st && t.at.tr === n);
-    const freeFirst = tr.map(([n]) => [n, "tor " + n + (occ(n) ? ` (zajęty: ${occ(n).no})` : "")]);
+    const freeFirst = tr.map(t => [t[0], trName(t) + (occ(t[0]) ? ` (zajęty: ${occ(t[0]).no})` : "")]);
     const preset = t => { const k = "tr_" + t.id; if (!ui[k]) { const f = tr.find(([n]) => !occ(n)); if (f) ui[k] = f[0]; } return sel(k, freeFirst); };
     return head(stName(st), "Dyżurny: " + me.name, "leave") + `<main class="desk">
     <section class="full">${stationSvg(st)}${LIB[st] && LIB[st].example ? `<p class="muted">Układ torów jest przykładowy.</p>` : ""}</section>
@@ -136,7 +139,7 @@ const V = {
     ${soon.map(t => `<div class="train">${num(t)}<p class="muted">Dałeś zgodę: ${esc(stName(t.clr.from))}. Czeka na odjazd.</p></div>`).join("")}
     ${ask.length + inc.length + soon.length ? "" : `<div class="empty">Nic nie nadjeżdża.</div>`}</div></section>
     <section><h2>Na stacji</h2><div class="list">
-    ${here.map(t => `<div class="train ${cls(t)}">${num(t)}<label>Stoi na <select data-act2="track" data-id="${esc(t.id)}">${[["", "tor nieokreślony"], ...tr.map(([n]) => [n, "tor " + n])].map(o => `<option value="${esc(o[0])}" ${o[0] === t.at.tr ? "selected" : ""}>${esc(o[1])}</option>`).join("")}</select></label>${onward(t)}<div>${btn("finish", "Zakończ bieg pociągu", "link", { id: t.id })}</div></div>`).join("") || `<div class="empty">Brak pociągów na stacji.</div>`}
+    ${here.map(t => `<div class="train ${cls(t)}">${num(t)}<label>Stoi na <select data-act2="track" data-id="${esc(t.id)}">${[["", "tor nieokreślony"], ...tr.map(t => [t[0], trName(t)])].map(o => `<option value="${esc(o[0])}" ${o[0] === t.at.tr ? "selected" : ""}>${esc(o[1])}</option>`).join("")}</select></label>${onward(t)}<div>${btn("finish", "Zakończ bieg pociągu", "link", { id: t.id })}</div></div>`).join("") || `<div class="empty">Brak pociągów na stacji.</div>`}
     ${out.map(t => `<div class="train ${!t.leg.ack ? (late(t.leg.t) ? "late" : "wait") : ""}">${num(t)}<p>Odjechał do: <b>${esc(stName(t.leg.to))}</b> (${ago(t.leg.t)})</p><p class="${t.leg.ack ? "ok" : ""}">${t.leg.ack ? "Odjazd potwierdzony, w drodze." : "Czekam na potwierdzenie."}</p></div>`).join("")}
     </div></section>
     <section class="full"><h2>Wprowadź pociąg na tę stację</h2>${readyForm(st)}</section>${soundBox()}</main>`;
@@ -168,7 +171,7 @@ function readyForm(st) {
   const free = trains().filter(t => L.state(t) === "plan"), so = Object.keys(ev.stations || {}).map(s => [s, stName(s)]);
   if (!so.length) return `<div class="empty">Administrator nie ustawił jeszcze stacji.</div>`;
   const pick = sel("rt", [...free.map(t => [t.id, t.no + (t.note ? " " + t.note : "")]), ["new", "Inny numer…"]]), stSel = st ? "" : `<label>Stacja ${sel("rst", so)}</label>`, s = st || ui.rst;
-  return `<div class="row"><label>Pociąg ${pick}</label>${ui.rt === "new" ? `<label>Numer ${inp("rno", 'maxlength="20" autocomplete="off"')}</label>` : ""}${stSel}<label>Tor ${sel("rtr", [["", "nie wiem"], ...((LIB[s] || { tracks: [] }).tracks.map(([n]) => [n, "tor " + n]))])}</label>${btn("ready", "Pociąg gotowy", "pri", { st: st || "" })}</div>`;
+  return `<div class="row"><label>Pociąg ${pick}</label>${ui.rt === "new" ? `<label>Numer ${inp("rno", 'maxlength="20" autocomplete="off"')}</label>` : ""}${stSel}<label>Tor ${sel("rtr", [["", "nie wiem"], ...((LIB[s] || { tracks: [] }).tracks.map(t => [t[0], trName(t)]))])}</label>${btn("ready", "Pociąg gotowy", "pri", { st: st || "" })}</div>`;
 }
 
 function render() {
