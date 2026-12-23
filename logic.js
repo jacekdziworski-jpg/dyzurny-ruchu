@@ -58,9 +58,10 @@
     neighbours(lines, st) {
       return Object.values(lines || {}).flatMap(l => l.a === st ? [{ st: l.b, n: l.n || 1 }] : l.b === st ? [{ st: l.a, n: l.n || 1 }] : []);
     },
-    onLine(trains, a, b, lt) {
-      return Object.values(trains || {}).filter(t => t.leg && (t.leg.lt || 1) === (lt || 1) &&
-        ((t.leg.from === a && t.leg.to === b) || (t.leg.from === b && t.leg.to === a)));
+    // blokada liniowa: tor szlakowy zajmuje pociąg w drodze oraz pociąg, który dostał zgodę (w obu kierunkach)
+    onLine(trains, a, b, lt, skip) {
+      const on = x => x && (x.lt || 1) === (lt || 1) && ((x.from === a && x.to === b) || (x.from === b && x.to === a));
+      return Object.entries(trains || {}).filter(([k, t]) => k !== skip && (on(t.leg) || (on(t.clr) && t.clr.s === "granted"))).map(e => e[1]);
     }
   };
   g.Logic = L; if (typeof module !== "undefined") module.exports = L;
