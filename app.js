@@ -12,6 +12,12 @@ const ui = { code: "", tab: "layout" }; // wartości pól formularzy, przeżywaj
 
 const stName = s => LIB[s] ? LIB[s].name : s;
 const trName = t => "tor " + t[0] + (t[2] ? ", " + t[2] : "");
+// komunikat, gdy na stacji nie ma miejsca na pociąg "skip"; pusty, gdy miejsce jest
+const full = (st, coming, skip) => {
+  const n = (LIB[st] || { tracks: [] }).tracks.length, u = n ? L.using(ev.trains, st, coming, skip) : [];
+  return n && u.length >= n ? `${stName(st)}: brak wolnego toru (${u.map(t => t.no + (t.at && t.at.st === st ? " stoi" : t.leg && t.leg.to === st ? " w drodze" : " ma już zgodę")).join(", ")}).` : "";
+};
+const taken = (st, tr, skip) => { const o = tr && L.onTrack(ev.trains, st, tr, skip); return o ? `Tor ${tr} jest zajęty przez pociąg ${o.no}. Wybierz inny tor.` : ""; };
 const trains = () => Object.entries((ev && ev.trains) || {}).map(([k, t]) => ({ ...t, id: k })).sort((a, b) => a.no.localeCompare(b.no, "pl", { numeric: true }));
 const late = t => t && S.now() - t > LATE;
 const ago = t => { const s = Math.max(0, Math.round((S.now() - t) / 1000)); return s < 60 ? s + " s" : Math.floor(s / 60) + " min"; };
@@ -134,8 +140,8 @@ const V = {
     return head(stName(st), "Dyżurny: " + me.name, "leave") + `<main class="desk">
     <section class="full">${stationSvg(st)}${LIB[st] && LIB[st].example ? `<p class="muted">Układ torów jest przykładowy.</p>` : ""}</section>
     <section><h2>Do ciebie</h2><div class="list">
-    ${ask.map(t => `<div class="train ${late(t.clr.t) ? "late" : "wait"}">${num(t)}<p><b>${esc(stName(t.clr.from))}</b> pyta o ${t.clr.pass ? "<b>przelot</b>" : "drogę"}${lt(t.clr.from, st, t.clr.lt)} (${ago(t.clr.t)})</p><div class="row">${btn("yes", "Droga wolna", "go", { id: t.id })}${btn("no", "Odmawiam", "no", { id: t.id })}</div></div>`).join("")}
-    ${inc.map(t => `<div class="train ${!t.leg.ack ? (late(t.leg.t) ? "late" : "wait") : cls(t)}">${num(t)}<p>Jedzie z: <b>${esc(stName(t.leg.from))}</b>${lt(t.leg.from, st, t.leg.lt)}${t.leg.pass ? ", <b>przelot</b>" : ""} (${ago(t.leg.t)})</p>${!t.leg.ack ? `<div class="row">${btn("ack", "Potwierdzam odjazd", "go", { id: t.id })}</div>` : `<div class="row"><label>Przyjmij na ${preset(t)}</label>${btn("arrive", "Przyjechał", "go", { id: t.id })}</div>${t.leg.pass || t.clr ? onward(t) : ""}`}</div>`).join("")}
+    ${ask.map(t => `<div class="train ${late(t.clr.t) ? "late" : "wait"}">${num(t)}<p><b>${esc(stName(t.clr.from))}</b> pyta o ${t.clr.pass ? "<b>przelot</b>" : "drogę"}${lt(t.clr.from, st, t.clr.lt)} (${ago(t.clr.t)})</p>${full(st, true, t.id) ? `<p class="warn">${esc(full(st, true, t.id))} Zwolnij tor albo odmów.</p>` : ""}<div class="row">${full(st, true, t.id) ? "" : btn("yes", "Droga wolna", "go", { id: t.id })}${btn("no", "Odmawiam", "no", { id: t.id })}</div></div>`).join("")}
+    ${inc.map(t => `<div class="train ${!t.leg.ack ? (late(t.leg.t) ? "late" : "wait") : cls(t)}">${num(t)}<p>Jedzie z: <b>${esc(stName(t.leg.from))}</b>${lt(t.leg.from, st, t.leg.lt)}${t.leg.pass ? ", <b>przelot</b>" : ""} (${ago(t.leg.t)})</p>${!t.leg.ack ? `<div class="row">${btn("ack", "Potwierdzam odjazd", "go", { id: t.id })}</div>` : full(st, false, t.id) ? `<p class="warn">${esc(full(st, false, t.id))} Zwolnij tor, żeby przyjąć pociąg.</p>` : `<div class="row"><label>Przyjmij na ${preset(t)}</label>${btn("arrive", "Przyjechał", "go", { id: t.id })}</div>${t.leg.pass || t.clr ? onward(t) : ""}`}</div>`).join("")}
     ${soon.map(t => `<div class="train">${num(t)}<p class="muted">Dałeś zgodę: ${esc(stName(t.clr.from))}. Czeka na odjazd.</p></div>`).join("")}
     ${ask.length + inc.length + soon.length ? "" : `<div class="empty">Nic nie nadjeżdża.</div>`}</div></section>
     <section><h2>Na stacji</h2><div class="list">
@@ -254,17 +260,18 @@ const A = {
   delpp: d => S.remove(P("people/" + d.id)), deltr: d => { if (L.state(ev.trains[d.id]) !== "plan") return toast("Ten pociąg jest na makiecie. Zdejmij go w zakładce Podgląd."); return S.remove(P("trains/" + d.id)); },
   async bulk() { const have = new Set(trains().map(t => t.no)), u = {}; let dup = 0; (ui.bulk || "").split("\n").forEach(l => { const m = /^\s*([^\s,;]{1,20})[\s,;]*(.*)$/.exec(l); if (!m) return; if (have.has(m[1])) return dup++; have.add(m[1]); u["trains/" + id()] = { no: m[1], note: m[2].trim().slice(0, 80) }; }); const n = Object.keys(u).length; if (n) await S.update("events/" + code, u); ui.bulk = ""; toast(`Dodano: ${n}${dup ? `, pominięto powtórzone: ${dup}` : ""}`); render(); },
   async ready(d) {
+    const err = full(d.st || ui.rst, true) || taken(d.st || ui.rst, ui.rtr); if (err) return toast(err);
     const st = d.st || ui.rst, tr = ui.rtr, drv = me.role === "driver" ? me.name : null; let tid = ui.rt;
     if (tid === "new") { const no = (ui.rno || "").trim(); if (!no) return toast("Wpisz numer pociągu."); const x = trains().find(t => t.no === no); if (x && L.state(x) !== "plan") return toast("Pociąg o tym numerze jest już na makiecie."); if (x) tid = x.id; else { tid = id(); await S.set(P("trains/" + tid), { no, note: "" }); ev.trains = ev.trains || {}; ev.trains[tid] = ev.trains[tid] || { no }; } }
     await move(tid, t => L.ready(t, st, tr, drv), "gotowy, " + stName(st)); ui.rno = ""; ui.rt = null; render();
   },
   ask: d => { const to = ui["to_" + d.id], n = L.neighbours(ev.lines, me.st).find(x => x.st === to), ps = ui["ps_" + d.id], lt = n && n.n > 1 ? +ui["lt_" + d.id] : 1; return move(d.id, t => L.ask(t, me.st, to, lt, ps, S.now()), `${stName(me.st)} pyta ${stName(to)}${ps ? " (przelot)" : ""}`); },
-  yes: d => move(d.id, t => L.answer(t, me.st, true, S.now()), `${stName(me.st)}: droga wolna`),
+  yes: d => { const err = full(me.st, true, d.id); if (err) return toast(err); return move(d.id, t => L.answer(t, me.st, true, S.now()), `${stName(me.st)}: droga wolna`); },
   no: d => move(d.id, t => L.answer(t, me.st, false, S.now()), `${stName(me.st)}: odmowa`),
   cancel: d => move(d.id, t => L.cancel(t, me.st), `${stName(me.st)} wycofuje pytanie`),
-  async depart(d) { await move(d.id, t => L.depart(t, me.st, S.now()), `odjazd, ${stName(me.st)}`); delete ui["ps_" + d.id]; },
+  async depart(d) { const c = ev.trains[d.id] && ev.trains[d.id].clr, err = c && full(c.to, true, d.id); if (err) return toast(err); await move(d.id, t => L.depart(t, me.st, S.now()), `odjazd, ${stName(me.st)}`); delete ui["ps_" + d.id]; },
   ack: d => move(d.id, t => L.ack(t, me.st), `${stName(me.st)} potwierdza odjazd`),
-  async arrive(d) { const tr = ui["tr_" + d.id]; await move(d.id, t => L.arrive(t, me.st, tr), `przyjazd, ${stName(me.st)}, tor ${tr}`); delete ui["tr_" + d.id]; },
+  async arrive(d) { const tr = ui["tr_" + d.id], err = full(me.st, false, d.id) || (tr ? taken(me.st, tr, d.id) : (LIB[me.st] || { tracks: [] }).tracks.length ? "Wybierz tor, na który przyjmujesz pociąg." : ""); if (err) return toast(err); await move(d.id, t => L.arrive(t, me.st, tr), `przyjazd, ${stName(me.st)}, tor ${tr}`); delete ui["tr_" + d.id]; },
   play: d => { if (vol === "0") toast("Dźwięki są wyłączone. Zmień głośność obok."); busyTo = 0; play(d.id); },
   finish: d => move(d.id, t => L.finish(t), "koniec biegu")
 };
@@ -280,7 +287,7 @@ document.addEventListener("change", e => {
     const v = e.target.value, n = roster[d.id].name, dup = Object.entries(ev.people || {}).some(([k, p]) => k !== d.id && p.name.toLowerCase() === n.toLowerCase());
     if (v && dup) { toast("Takie imię jest już wśród uczestników."); return render(); }
     S.set(P("people/" + d.id), !v ? null : v === "driver" ? { name: n, role: "driver", st: null } : { name: n, role: "disp", st: v.slice(5) }).catch(() => { toast("Nie udało się zapisać. Sprawdź połączenie."); render(); });
-  } else if (d.act2 === "track") { const v = e.target.value; move(d.id, t => L.track(t, me.st, v), v ? "tor " + v : ""); } else if (e.target.tagName === "SELECT") render();
+  } else if (d.act2 === "track") { const v = e.target.value, err = taken(me.st, v, d.id); if (err) { toast(err); return render(); } move(d.id, t => L.track(t, me.st, v), v ? "tor " + v : ""); } else if (e.target.tagName === "SELECT") render();
 });
 document.addEventListener("keydown", e => { if (e.key !== "Enter" || e.target.tagName !== "INPUT") return; const act = { code: "join", guest: "guest", evname: "newev", pname: "addpp", rosname: "addros", rno: "ready" }[e.target.dataset.f] || (e.target.id === "pw" && "login"); if (act) { const b = $(`[data-act="${act}"]`); if (b) b.click(); } });
 document.addEventListener("visibilitychange", () => { if (!document.hidden && me) awake(); });
