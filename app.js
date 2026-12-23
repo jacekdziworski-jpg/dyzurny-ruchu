@@ -30,6 +30,7 @@ const ago = t => { const s = Math.max(0, Math.round((S.now() - t) / 1000)); retu
 
 function toast(m) { const e = $("#toast"); e.textContent = m; e.classList.add("on"); clearTimeout(toast.t); toast.t = setTimeout(() => e.classList.remove("on"), 3500); }
 /* ---------- dźwięki ---------- */
+// nagrania są w dzwieki.json (źródła i licencje: DZWIEKI.md); poniższe nuty to zapas, gdy nagranie się nie wczyta
 // nuta: [częstotliwość, początek, długość, kształt fali, głośność, częstotliwość końcowa]
 const horn = (t, d) => [[370, t, d, "sawtooth", .12], [466, t, d, "sawtooth", .1], [554, t, d, "sawtooth", .1]];
 const SND = {
@@ -44,6 +45,13 @@ const SND = {
   finish: ["Koniec biegu", [[784, 0, .2, "sine", .45], [659, .2, .2, "sine", .45], [523, .4, .5, "sine", .45]]],
   late: ["Brak odpowiedzi", [0, .25, .5].map(t => [880, t, .2, "square", .3])]
 };
+const rec = {}; let heard; // heard = ostatnio puszczone nagranie
+(async () => {
+  try {
+    const files = await (await fetch("dzwieki.json")).json(), dec = new OfflineAudioContext(1, 1, 44100);
+    for (const k in files) if (SND[k]) try { rec[k] = await dec.decodeAudioData(Uint8Array.from(atob(files[k]), c => c.charCodeAt(0)).buffer); } catch (e) {}
+  } catch (e) {}
+})();
 let ac, busyTo = 0, vol = mem.get("dyzurny-vol") || "2";
 function unlock() { try { ac = ac || new AudioContext(); if (ac.state === "suspended") ac.resume(); } catch (e) {} }
 function play(name) {
@@ -52,6 +60,10 @@ function play(name) {
   try {
     unlock(); const t0 = Math.max(ac.currentTime + .02, busyTo), k = vol === "1" ? .3 : 1; let end = t0;
     if (t0 - ac.currentTime > 4) return; // nie układaj długiej kolejki dźwięków
+    if (rec[name]) {
+      const o = ac.createBufferSource(), a = ac.createGain(); o.buffer = rec[name]; a.gain.value = k; heard = o;
+      o.connect(a).connect(ac.destination); o.start(t0); busyTo = t0 + Math.max(.6, rec[name].duration - .5); return; // cichy koniec może się nałożyć na następny dźwięk
+    }
     for (const [f, at, d, type, g, f2] of SND[name][1]) {
       const o = ac.createOscillator(), a = ac.createGain(), t = t0 + at;
       o.type = type; o.frequency.setValueAtTime(f, t); if (f2) o.frequency.linearRampToValueAtTime(f2, t + d);
@@ -62,7 +74,7 @@ function play(name) {
   } catch (e) {}
 }
 document.addEventListener("pointerdown", unlock);
-const soundBox = () => `<section class="full"><h2>Dźwięki</h2><div class="row"><label>Głośność na tym urządzeniu <select data-act2="vol">${[["2", "głośno"], ["1", "cicho"], ["0", "wyłączone"]].map(o => `<option value="${o[0]}" ${o[0] === vol ? "selected" : ""}>${o[1]}</option>`).join("")}</select></label></div><p></p><p class="muted">Naciśnij, aby posłuchać:</p><div class="row">${Object.keys(SND).map(k => btn("play", SND[k][0], "", { id: k })).join("")}</div></section>`;
+const soundBox = () => `<section class="full"><h2>Dźwięki</h2><div class="row"><label>Głośność na tym urządzeniu <select data-act2="vol">${[["2", "głośno"], ["1", "cicho"], ["0", "wyłączone"]].map(o => `<option value="${o[0]}" ${o[0] === vol ? "selected" : ""}>${o[1]}</option>`).join("")}</select></label></div><p></p><p class="muted">Naciśnij, aby posłuchać:</p><div class="row">${Object.keys(SND).map(k => btn("play", SND[k][0], "", { id: k })).join("")}</div><p class="muted"><a href="https://github.com/jacekdziworski-jpg/dyzurny-ruchu/blob/main/DZWIEKI.md" target="_blank" rel="noopener">Autorzy nagrań</a></p></section>`;
 let lock; async function awake() { try { if (!lock || lock.released) lock = await navigator.wakeLock.request("screen"); } catch (e) {} }
 
 /* ---------- pola formularzy ---------- */
@@ -334,7 +346,7 @@ const A = {
   async depart(d) { const c = ev.trains[d.id] && ev.trains[d.id].clr, err = c && noWay(c, d.id); if (err) return toast(err); await move(d.id, t => L.depart(t, me.st, S.now()), `odjazd, ${stName(me.st)}`); delete ui["ps_" + d.id]; },
   ack: d => move(d.id, t => L.ack(t, me.st), `${stName(me.st)} potwierdza odjazd`),
   async arrive(d) { const tr = ui["tr_" + d.id], err = full(me.st, false, d.id) || (tr ? taken(me.st, tr, d.id) : (LIB[me.st] || { tracks: [] }).tracks.length ? "Wybierz tor, na który przyjmujesz pociąg." : ""); if (err) return toast(err); await move(d.id, t => L.arrive(t, me.st, tr), `przyjazd, ${stName(me.st)}, tor ${tr}`); delete ui["tr_" + d.id]; },
-  play: d => { if (vol === "0") toast("Dźwięki są wyłączone. Zmień głośność obok."); busyTo = 0; play(d.id); },
+  play: d => { if (vol === "0") toast("Dźwięki są wyłączone. Zmień głośność obok."); busyTo = 0; if (heard) heard.stop(); play(d.id); },
   finish: d => move(d.id, t => L.finish(t), "koniec biegu")
 };
 document.addEventListener("click", async e => {
