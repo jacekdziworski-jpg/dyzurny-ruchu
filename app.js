@@ -16,14 +16,40 @@ const late = t => t && S.now() - t > LATE;
 const ago = t => { const s = Math.max(0, Math.round((S.now() - t) / 1000)); return s < 60 ? s + " s" : Math.floor(s / 60) + " min"; };
 
 function toast(m) { const e = $("#toast"); e.textContent = m; e.classList.add("on"); clearTimeout(toast.t); toast.t = setTimeout(() => e.classList.remove("on"), 3500); }
-let ac;
-function beep(n) {
-  try {
-    ac = ac || new AudioContext(); if (ac.state === "suspended") ac.resume();
-    for (let i = 0; i < (n || 1); i++) { const o = ac.createOscillator(), g = ac.createGain(), t = ac.currentTime + i * .25; o.frequency.value = 880; g.gain.setValueAtTime(.25, t); g.gain.exponentialRampToValueAtTime(.001, t + .2); o.connect(g).connect(ac.destination); o.start(t); o.stop(t + .2); }
-  } catch (e) {}
+/* ---------- dźwięki ---------- */
+// nuta: [częstotliwość, początek, długość, kształt fali, głośność, częstotliwość końcowa]
+const horn = (t, d) => [[370, t, d, "sawtooth", .12], [466, t, d, "sawtooth", .1], [554, t, d, "sawtooth", .1]];
+const SND = {
+  ask: ["Pytanie o drogę", [0, .12, .24, .36, .75, .87, .99, 1.11].map((t, i) => [i % 2 ? 1100 : 880, t, .11, "triangle", .5])],
+  yes: ["Droga wolna", [[523, 0, .16, "triangle", .5], [659, .15, .16, "triangle", .5], [784, .3, .4, "triangle", .5]]],
+  no: ["Odmowa", [[440, 0, .3, "square", .16, 415], [330, .34, .6, "square", .16, 294]]],
+  cancel: ["Wycofanie pytania", [[784, 0, .15, "sine", .4], [523, .16, .3, "sine", .4]]],
+  depart: ["Odjazd", [...horn(0, .3), ...horn(.42, .9)]],
+  ack: ["Potwierdzenie odjazdu", [[988, 0, .09, "sine", .45], [1319, .11, .25, "sine", .45]]],
+  arrive: ["Przyjazd", [[659, 0, .5, "sine", .5], [523, .35, .5, "sine", .5], [587, .7, .5, "sine", .5], [784, 1.05, .8, "sine", .5]]],
+  ready: ["Pociąg gotowy", [[587, 0, .14, "triangle", .5], [587, .2, .14, "triangle", .5], [880, .4, .35, "triangle", .5]]],
+  finish: ["Koniec biegu", [[784, 0, .2, "sine", .45], [659, .2, .2, "sine", .45], [523, .4, .5, "sine", .45]]],
+  late: ["Brak odpowiedzi", [0, .25, .5].map(t => [880, t, .2, "square", .3])]
+};
+let ac, busyTo = 0, vol = mem.get("dyzurny-vol") || "2";
+function unlock() { try { ac = ac || new AudioContext(); if (ac.state === "suspended") ac.resume(); } catch (e) {} }
+function play(name) {
   try { navigator.vibrate && navigator.vibrate(200); } catch (e) {}
+  if (vol === "0") return;
+  try {
+    unlock(); const t0 = Math.max(ac.currentTime + .02, busyTo), k = vol === "1" ? .3 : 1; let end = t0;
+    if (t0 - ac.currentTime > 4) return; // nie układaj długiej kolejki dźwięków
+    for (const [f, at, d, type, g, f2] of SND[name][1]) {
+      const o = ac.createOscillator(), a = ac.createGain(), t = t0 + at;
+      o.type = type; o.frequency.setValueAtTime(f, t); if (f2) o.frequency.linearRampToValueAtTime(f2, t + d);
+      a.gain.setValueAtTime(.0001, t); a.gain.linearRampToValueAtTime(g * k, t + .015); a.gain.setValueAtTime(g * k, t + d * .6); a.gain.exponentialRampToValueAtTime(.0001, t + d);
+      o.connect(a).connect(ac.destination); o.start(t); o.stop(t + d + .02); end = Math.max(end, t + d);
+    }
+    busyTo = end + .15;
+  } catch (e) {}
 }
+document.addEventListener("pointerdown", unlock);
+const soundBox = () => `<section class="full"><h2>Dźwięki</h2><div class="row"><label>Głośność na tym urządzeniu <select data-act2="vol">${[["2", "głośno"], ["1", "cicho"], ["0", "wyłączone"]].map(o => `<option value="${o[0]}" ${o[0] === vol ? "selected" : ""}>${o[1]}</option>`).join("")}</select></label></div><p></p><p class="muted">Naciśnij, aby posłuchać:</p><div class="row">${Object.keys(SND).map(k => btn("play", SND[k][0], "", { id: k })).join("")}</div></section>`;
 let lock; async function awake() { try { if (!lock || lock.released) lock = await navigator.wakeLock.request("screen"); } catch (e) {} }
 
 /* ---------- pola formularzy ---------- */
@@ -113,13 +139,13 @@ const V = {
     ${here.map(t => `<div class="train ${cls(t)}">${num(t)}<label>Stoi na <select data-act2="track" data-id="${esc(t.id)}">${[["", "tor nieokreślony"], ...tr.map(([n]) => [n, "tor " + n])].map(o => `<option value="${esc(o[0])}" ${o[0] === t.at.tr ? "selected" : ""}>${esc(o[1])}</option>`).join("")}</select></label>${onward(t)}<div>${btn("finish", "Zakończ bieg pociągu", "link", { id: t.id })}</div></div>`).join("") || `<div class="empty">Brak pociągów na stacji.</div>`}
     ${out.map(t => `<div class="train ${!t.leg.ack ? (late(t.leg.t) ? "late" : "wait") : ""}">${num(t)}<p>Odjechał do: <b>${esc(stName(t.leg.to))}</b> (${ago(t.leg.t)})</p><p class="${t.leg.ack ? "ok" : ""}">${t.leg.ack ? "Odjazd potwierdzony, w drodze." : "Czekam na potwierdzenie."}</p></div>`).join("")}
     </div></section>
-    <section class="full"><h2>Wprowadź pociąg na tę stację</h2>${readyForm(st)}</section></main>`;
+    <section class="full"><h2>Wprowadź pociąg na tę stację</h2>${readyForm(st)}</section>${soundBox()}</main>`;
   },
   driver: () => {
     const mine = trains().filter(t => t.driver === me.name && L.state(t) !== "plan");
     const desc = t => t.at ? `Stoi: ${stName(t.at.st)}${t.at.tr ? ", tor " + t.at.tr : ""}` : `W drodze: ${stName(t.leg.from)} → ${stName(t.leg.to)}`;
     const sig = t => { const c = t.clr; return !c ? (t.at ? "Czekaj na dyżurnego." : "") : c.s === "granted" ? `<span class="ok">Droga wolna do: ${esc(stName(c.to))}. Ruszaj na polecenie dyżurnego.</span>` : c.s === "asked" ? `Dyżurny pyta o drogę do: ${esc(stName(c.to))}.` : `<span class="warn">Odmowa: ${esc(stName(c.to))}. Czekaj.</span>`; };
-    return head(me.name, "Maszynista", "leave") + `<main class="desk"><section><h2>Moje pociągi</h2><div class="list">${mine.map(t => `<div class="train"><span><span class="num">${esc(t.no)}</span> ${esc(t.note)}</span><p>${esc(desc(t))}</p><p>${sig(t)}</p></div>`).join("") || `<div class="empty">Nie masz jeszcze pociągu na makiecie. Zgłoś go w formularzu.</div>`}</div></section><section><h2>Zgłoś gotowy pociąg</h2>${readyForm(null)}</section></main>`;
+    return head(me.name, "Maszynista", "leave") + `<main class="desk"><section><h2>Moje pociągi</h2><div class="list">${mine.map(t => `<div class="train"><span><span class="num">${esc(t.no)}</span> ${esc(t.note)}</span><p>${esc(desc(t))}</p><p>${sig(t)}</p></div>`).join("") || `<div class="empty">Nie masz jeszcze pociągu na makiecie. Zgłoś go w formularzu.</div>`}</div></section><section><h2>Zgłoś gotowy pociąg</h2>${readyForm(null)}</section>${soundBox()}</main>`;
   },
   login: () => head("Panel administratora", "", "home") + `<main class="narrow"><section><label>E-mail ${inp("email", 'type="email" autocomplete="username"')}</label><p></p><label>Hasło <input id="pw" type="password" autocomplete="current-password"></label><p></p>${btn("login", "Zaloguj", "pri")}</section></main>`,
   events: () => head("Imprezy", "Panel administratora", "home") + `<main class="narrow"><section>${Object.entries(events || {}).sort((a, b) => (b[1].meta?.t || 0) - (a[1].meta?.t || 0)).map(([k, e]) => `<div class="item"><span><b>${esc(e.meta?.name)}</b><br><span class="muted">Kod: ${esc(k)}</span></span>${btn("open", "Otwórz", "", { id: k })}</div>`).join("") || `<div class="empty">Nie ma jeszcze żadnej imprezy.</div>`}</section>
@@ -160,20 +186,27 @@ document.addEventListener("focusout", () => setTimeout(() => { if (dirty) { dirt
 
 /* ---------- zdarzenia ---------- */
 let prev = null;
+// porównuje poprzedni i nowy stan pociągów; dźwięk słyszą obie zainteresowane stacje i maszynista pociągu
+function cues(old, cur) {
+  const out = new Set(), st = screen === "disp" ? me.st : null;
+  for (const k of new Set([...Object.keys(old), ...Object.keys(cur)])) {
+    const o = old[k] || {}, n = cur[k] || {}, c = n.clr, oc = o.clr, l = n.leg, ol = o.leg, mine = !st && (n.driver || o.driver) === me.name;
+    const by = (...s) => mine || (st && s.includes(st)), newLeg = l && (!ol || ol.t !== l.t);
+    if (newLeg) { if (by(l.from, l.to)) out.add("depart"); }
+    else if (l && l.ack && !ol.ack) { if (by(l.from, l.to)) out.add("ack"); }
+    if (n.at && !o.at) { if (ol) { if (by(ol.from, n.at.st)) out.add("arrive"); } else if (by(n.at.st)) out.add("ready"); }
+    const gone = (o.at || ol) && !n.at && !l;
+    if (gone && by(o.at ? o.at.st : ol.from, ol && ol.to)) out.add("finish");
+    if (c && (!oc || oc.s !== c.s || oc.t !== c.t)) { if (by(c.from, c.to)) out.add(c.s === "asked" ? "ask" : c.s === "granted" ? "yes" : "no"); }
+    else if (oc && !c && !newLeg && !gone && by(oc.from, oc.to)) out.add("cancel");
+  }
+  return out;
+}
 function alerts() {
   if (screen !== "disp" && screen !== "driver") { prev = null; return; }
-  const now = {};
-  trains().forEach(t => {
-    const c = t.clr, l = t.leg;
-    if (screen === "disp") {
-      if (c && c.to === me.st && c.s === "asked") now[t.id + "a" + c.t] = 2;
-      if (c && c.from === me.st && c.s !== "asked") now[t.id + c.s + c.t] = 1;
-      if (l && l.to === me.st && !l.ack) now[t.id + "d" + l.t] = 2;
-      if (l && l.from === me.st && l.ack) now[t.id + "k" + l.t] = 1;
-    } else if (t.driver === me.name && c && c.s !== "asked") now[t.id + c.s + c.t] = 1;
-  });
-  if (prev) { const n = Object.keys(now).filter(k => !(k in prev)); if (n.length) beep(Math.max(...n.map(k => now[k]))); }
-  prev = now;
+  const cur = (ev && ev.trains) || {};
+  if (prev) cues(prev, cur).forEach(play);
+  prev = cur;
 }
 function watchEvent(c, then) {
   if (stopEv) stopEv(); code = c; let first = true; prev = null;
@@ -229,6 +262,7 @@ const A = {
   async depart(d) { await move(d.id, t => L.depart(t, me.st, S.now()), `odjazd, ${stName(me.st)}`); delete ui["ps_" + d.id]; },
   ack: d => move(d.id, t => L.ack(t, me.st), `${stName(me.st)} potwierdza odjazd`),
   async arrive(d) { const tr = ui["tr_" + d.id]; await move(d.id, t => L.arrive(t, me.st, tr), `przyjazd, ${stName(me.st)}, tor ${tr}`); delete ui["tr_" + d.id]; },
+  play: d => { if (vol === "0") toast("Dźwięki są wyłączone. Zmień głośność obok."); busyTo = 0; play(d.id); },
   finish: d => move(d.id, t => L.finish(t), "koniec biegu")
 };
 document.addEventListener("click", async e => {
@@ -238,7 +272,8 @@ document.addEventListener("click", async e => {
 document.addEventListener("input", e => { const k = e.target.dataset.f; if (k) ui[k] = e.target.type === "checkbox" ? e.target.checked : e.target.value; });
 document.addEventListener("change", e => {
   const d = e.target.dataset; if (e.target.tagName === "SELECT") { e.target.blur(); dirty = false; }
-  if (d.act2 === "role") {
+  if (d.act2 === "vol") { vol = e.target.value; mem.set("dyzurny-vol", vol); render(); if (vol !== "0") play("yes"); }
+  else if (d.act2 === "role") {
     const v = e.target.value, n = roster[d.id].name, dup = Object.entries(ev.people || {}).some(([k, p]) => k !== d.id && p.name.toLowerCase() === n.toLowerCase());
     if (v && dup) { toast("Takie imię jest już wśród uczestników."); return render(); }
     S.set(P("people/" + d.id), !v ? null : v === "driver" ? { name: n, role: "driver", st: null } : { name: n, role: "disp", st: v.slice(5) }).catch(() => { toast("Nie udało się zapisać. Sprawdź połączenie."); render(); });
@@ -250,7 +285,7 @@ let rw = innerWidth; addEventListener("resize", () => { if (innerWidth !== rw) {
 let tick = 0;
 setInterval(() => {
   if (screen !== "disp") return; soft();
-  if (++tick % 3 === 0 && trains().some(t => (t.clr && t.clr.to === me.st && t.clr.s === "asked" && late(t.clr.t)) || (t.leg && t.leg.to === me.st && !t.leg.ack && late(t.leg.t)))) beep(3);
+  if (++tick % 3 === 0 && trains().some(t => (t.clr && t.clr.to === me.st && t.clr.s === "asked" && late(t.clr.t)) || (t.leg && t.leg.to === me.st && !t.leg.ack && late(t.leg.t)))) play("late");
 }, 5000);
 
 S.online(v => { online = v; if (screen !== "start" || v) soft(); });
