@@ -7,7 +7,7 @@ const mem = { get(k) { try { return JSON.parse(sessionStorage.getItem(k) || loca
   set(k, v) { for (const s of [sessionStorage, localStorage]) try { v ? s.setItem(k, JSON.stringify(v)) : s.removeItem(k); } catch (e) {} } };
 const dev = id();
 
-let ev = null, code = "", me = null, screen = "start", online = true, events = null, stopEv = null, stopEvs = null, stopPres = null;
+let ev = null, code = "", me = null, screen = "start", online = true, events = null, stopEv = null, stopEvs = null, stopPres = null, roster = null, stopRos = null;
 const ui = { code: "", tab: "layout" }; // wartości pól formularzy, przeżywają odświeżenie ekranu
 
 const stName = s => LIB[s] ? LIB[s].name : s;
@@ -130,7 +130,7 @@ const V = {
     const B = {
       layout: () => `<section><h2>Stacje</h2>${st.map(s => `<div class="item"><span>${esc(stName(s))}</span>${btn("delst", "Usuń", "no", { id: s })}</div>`).join("")}${(() => { const o = Object.keys(LIB).filter(k => !st.includes(k)).map(k => [k, LIB[k].name]); return o.length ? `<div class="row"><label>Z biblioteki ${sel("addst", o)}</label>${btn("addst", "Dodaj stację")}</div>` : ""; })()}</section>
       <section><h2>Szlaki</h2>${Object.entries(ev.lines || {}).map(([k, l]) => `<div class="item"><span>${esc(stName(l.a))} – ${esc(stName(l.b))}${l.n > 1 ? " (dwutorowy)" : ""}</span>${btn("delln", "Usuń", "no", { id: k })}</div>`).join("")}${so.length > 1 ? `<div class="row"><label>Od ${sel("la", so)}</label><label>Do ${sel("lb", so)}</label><label>Tory ${sel("ln", [["1", "jeden"], ["2", "dwa"]])}</label>${btn("addln", "Dodaj szlak")}</div>` : `<p class="muted">Dodaj co najmniej dwie stacje.</p>`}</section><section class="full"><h2>Podgląd układu</h2>${netSvg() || `<div class="empty">Pusto.</div>`}</section>`,
-      people: () => `<section><h2>Uczestnicy</h2>${Object.entries(ev.people || {}).map(([k, p]) => `<div class="item"><span><b>${esc(p.name)}</b><br><span class="muted">${p.role === "disp" ? "Dyżurny: " + esc(stName(p.st)) : "Maszynista"}</span></span>${btn("delpp", "Usuń", "no", { id: k })}</div>`).join("") || `<div class="empty">Nikogo jeszcze nie ma.</div>`}</section><section><h2>Dodaj osobę</h2><label>Imię ${inp("pname", 'maxlength="40"')}</label><div class="row"><label>Rola ${sel("prole", [["disp", "Dyżurny"], ["driver", "Maszynista"]])}</label>${ui.prole === "disp" ? `<label>Stacja ${sel("pst", so)}</label>` : ""}</div><p></p>${btn("addpp", "Dodaj", "pri")}</section>`,
+      people: () => `<section class="full"><h2>Kto dziś co robi</h2>${people().map(([k, p]) => { const c = (ev.people || {})[k], v = !c ? "" : c.role === "disp" ? "disp:" + c.st : "driver"; return `<div class="row"><label>${esc(p.name)} <select data-act2="role" data-id="${esc(k)}">${[["", "nie bierze udziału"], ["driver", "Maszynista"], ...so.map(o => ["disp:" + o[0], "Dyżurny: " + o[1]])].map(o => `<option value="${esc(o[0])}" ${o[0] === v ? "selected" : ""}>${esc(o[1])}</option>`).join("")}</select></label>${btn("delros", "Usuń z listy", "no", { id: k })}</div>`; }).join("") || `<div class="empty">Stała lista osób jest pusta.</div>`}${so.length ? "" : `<p class="muted">Aby wybrać dyżurnych, najpierw dodaj stacje w zakładce Układ.</p>`}<div class="row"><label>Dopisz do stałej listy (kilka imion oddziel przecinkami) ${inp("rosname", 'maxlength="300" autocomplete="off"')}</label>${btn("addros", "Dopisz", "pri")}</div></section><section><h2>Uczestnicy</h2>${Object.entries(ev.people || {}).map(([k, p]) => `<div class="item"><span><b>${esc(p.name)}</b><br><span class="muted">${p.role === "disp" ? "Dyżurny: " + esc(stName(p.st)) : "Maszynista"}</span></span>${btn("delpp", "Usuń", "no", { id: k })}</div>`).join("") || `<div class="empty">Nikogo jeszcze nie ma.</div>`}</section><section><h2>Dodaj gościa tylko na tę imprezę</h2><label>Imię ${inp("pname", 'maxlength="40"')}</label><div class="row"><label>Rola ${sel("prole", [["disp", "Dyżurny"], ["driver", "Maszynista"]])}</label>${ui.prole === "disp" ? `<label>Stacja ${sel("pst", so)}</label>` : ""}</div><p></p>${btn("addpp", "Dodaj", "pri")}</section>`,
       trains: () => `<section><h2>Lista pociągów</h2>${trains().map(t => `<div class="item"><span><b>${esc(t.no)}</b> ${esc(t.note)}</span>${btn("deltr", "Usuń", "no", { id: t.id })}</div>`).join("") || `<div class="empty">Lista jest pusta.</div>`}</section><section><h2>Dodaj pociągi</h2><label>Jeden w wierszu: numer, potem opis <textarea data-f="bulk" rows="8" placeholder="1234 osobowy&#10;44012 towarowy">${esc(ui.bulk)}</textarea></label><p></p>${btn("bulk", "Dodaj do listy", "pri")}</section>`,
       live: () => { const on = Object.values(ev.presence || {}); return `<section class="full">${netSvg()}</section><section><h2>Pociągi na makiecie</h2>${trains().filter(t => L.state(t) !== "plan").map(t => `<div class="item"><span><b>${esc(t.no)}</b> ${esc(t.driver)}<br><span class="muted">${esc(t.at ? stName(t.at.st) + (t.at.tr ? ", tor " + t.at.tr : "") : stName(t.leg.from) + " → " + stName(t.leg.to))}</span></span>${btn("finish", "Zdejmij", "no", { id: t.id })}</div>`).join("") || `<div class="empty">Makieta jest pusta.</div>`}</section><section><h2>Połączeni</h2><p>${S.demo ? "Niedostępne w trybie demo." : esc(on.map(o => o.name).join(", ") || "Nikt.")}</p><h2>Dziennik</h2>${Object.values(ev.log || {}).sort((a, b) => b.t - a.t).slice(0, 40).map(l => `<div class="item"><span>${esc(l.m)}</span><span class="muted">${new Date(l.t).toLocaleTimeString("pl", { hour: "2-digit", minute: "2-digit" })}</span></div>`).join("") || `<p class="muted">Jeszcze nic się nie wydarzyło.</p>`}</section>`; }
     };
@@ -192,6 +192,8 @@ async function move(tid, fn, msg) {
   if (msg) log(`${t.no}: ${msg}`);
 }
 const P = p => `events/${code}/${p}`;
+// stała lista osób, wspólna dla wszystkich imprez; rola i stacja są zapisane w imprezie pod tym samym identyfikatorem
+const people = () => Object.entries(roster || {}).sort((a, b) => a[1].name.localeCompare(b[1].name, "pl"));
 const A = {
   async join() { const c = (ui.code || "").trim().toUpperCase(); if (!/^[A-Z0-9]{3,12}$/.test(c)) return toast("Wpisz kod imprezy."); await S.join(); watchEvent(c, ok => ok ? go("who") : toast("Nie ma imprezy o takim kodzie.")); },
   home() { if (stopEv) stopEv(); stopEv = null; ev = null; go("start"); },
@@ -200,8 +202,8 @@ const A = {
   guest() { const n = (ui.guest || "").trim(); if (!n) return toast("Wpisz imię."); enter({ name: n, role: "driver", st: null }); },
   async admin() { if (await S.isAdmin()) A._events(); else go("login"); },
   async login() { try { await S.loginAdmin((ui.email || "").trim(), $("#pw").value); $("#pw").value = ""; A._events(); } catch (e) { toast("Nie udało się zalogować. Sprawdź e-mail i hasło."); } },
-  async logout() { if (stopEvs) stopEvs(); stopEvs = null; await S.logout(); go("start"); },
-  _events() { if (stopEvs) stopEvs(); stopEvs = S.watch("events", v => { events = v; if (screen === "events") soft(); }, () => toast("To konto nie ma uprawnień administratora.")); go("events"); },
+  async logout() { if (stopEvs) stopEvs(); if (stopRos) stopRos(); stopEvs = stopRos = roster = null; await S.logout(); go("start"); },
+  _events() { if (stopRos) stopRos(); stopRos = S.watch("roster", v => { roster = v; if (screen === "admin") soft(); }, () => {}); if (stopEvs) stopEvs(); stopEvs = S.watch("events", v => { events = v; if (screen === "events") soft(); }, () => toast("To konto nie ma uprawnień administratora.")); go("events"); },
   toevents() { if (stopEv) stopEv(); stopEv = null; A._events(); },
   open(d) { ui.tab = "layout"; watchEvent(d.id, () => go("admin")); },
   async newev() { const n = (ui.evname || "").trim(); if (!n) return toast("Wpisz nazwę imprezy."); const ab = "ABCDEFGHJKLMNPRSTUWXYZ23456789", r = crypto.getRandomValues(new Uint32Array(6)), c = [...r].map(x => ab[x % ab.length]).join(""); await S.set(`events/${c}/meta`, { name: n, t: S.now() }); ui.evname = ""; A.open({ id: c }); },
@@ -211,6 +213,8 @@ const A = {
   addln() { if (ui.la === ui.lb) return toast("Wybierz dwie różne stacje."); if (L.neighbours(ev.lines, ui.la).some(n => n.st === ui.lb)) return toast("Taki szlak już jest."); return S.set(P("lines/" + id()), { a: ui.la, b: ui.lb, n: +ui.ln }); },
   delln: d => S.remove(P("lines/" + d.id)),
   async addpp() { const n = (ui.pname || "").trim(); if (!n) return toast("Wpisz imię."); if (Object.values(ev.people || {}).some(p => p.name.toLowerCase() === n.toLowerCase())) return toast("Takie imię już jest. Dodaj np. pierwszą literę nazwiska."); if (ui.prole === "disp" && !ui.pst) return toast("Najpierw dodaj stację w zakładce Układ."); ui.pname = ""; await S.set(P("people/" + id()), { name: n, role: ui.prole, st: ui.prole === "disp" ? ui.pst : null }); },
+  async addros() { const have = new Set(people().map(p => p[1].name.toLowerCase())), u = {}; (ui.rosname || "").split(/[,;\n]/).map(n => n.trim().slice(0, 40)).forEach(n => { if (!n || have.has(n.toLowerCase())) return; have.add(n.toLowerCase()); u[id()] = { name: n }; }); if (!Object.keys(u).length) return toast("Wpisz imię, którego nie ma jeszcze na liście."); await S.update("roster", u); ui.rosname = ""; render(); },
+  delros: d => S.remove("roster/" + d.id),
   delpp: d => S.remove(P("people/" + d.id)), deltr: d => { if (L.state(ev.trains[d.id]) !== "plan") return toast("Ten pociąg jest na makiecie. Zdejmij go w zakładce Podgląd."); return S.remove(P("trains/" + d.id)); },
   async bulk() { const have = new Set(trains().map(t => t.no)), u = {}; let dup = 0; (ui.bulk || "").split("\n").forEach(l => { const m = /^\s*([^\s,;]{1,20})[\s,;]*(.*)$/.exec(l); if (!m) return; if (have.has(m[1])) return dup++; have.add(m[1]); u["trains/" + id()] = { no: m[1], note: m[2].trim().slice(0, 80) }; }); const n = Object.keys(u).length; if (n) await S.update("events/" + code, u); ui.bulk = ""; toast(`Dodano: ${n}${dup ? `, pominięto powtórzone: ${dup}` : ""}`); render(); },
   async ready(d) {
@@ -234,9 +238,13 @@ document.addEventListener("click", async e => {
 document.addEventListener("input", e => { const k = e.target.dataset.f; if (k) ui[k] = e.target.type === "checkbox" ? e.target.checked : e.target.value; });
 document.addEventListener("change", e => {
   const d = e.target.dataset; if (e.target.tagName === "SELECT") { e.target.blur(); dirty = false; }
-  if (d.act2 === "track") { const v = e.target.value; move(d.id, t => L.track(t, me.st, v), v ? "tor " + v : ""); } else if (e.target.tagName === "SELECT") render();
+  if (d.act2 === "role") {
+    const v = e.target.value, n = roster[d.id].name, dup = Object.entries(ev.people || {}).some(([k, p]) => k !== d.id && p.name.toLowerCase() === n.toLowerCase());
+    if (v && dup) { toast("Takie imię jest już wśród uczestników."); return render(); }
+    S.set(P("people/" + d.id), !v ? null : v === "driver" ? { name: n, role: "driver", st: null } : { name: n, role: "disp", st: v.slice(5) }).catch(() => { toast("Nie udało się zapisać. Sprawdź połączenie."); render(); });
+  } else if (d.act2 === "track") { const v = e.target.value; move(d.id, t => L.track(t, me.st, v), v ? "tor " + v : ""); } else if (e.target.tagName === "SELECT") render();
 });
-document.addEventListener("keydown", e => { if (e.key !== "Enter" || e.target.tagName !== "INPUT") return; const act = { code: "join", guest: "guest", evname: "newev", pname: "addpp", rno: "ready" }[e.target.dataset.f] || (e.target.id === "pw" && "login"); if (act) { const b = $(`[data-act="${act}"]`); if (b) b.click(); } });
+document.addEventListener("keydown", e => { if (e.key !== "Enter" || e.target.tagName !== "INPUT") return; const act = { code: "join", guest: "guest", evname: "newev", pname: "addpp", rosname: "addros", rno: "ready" }[e.target.dataset.f] || (e.target.id === "pw" && "login"); if (act) { const b = $(`[data-act="${act}"]`); if (b) b.click(); } });
 document.addEventListener("visibilitychange", () => { if (!document.hidden && me) awake(); });
 let rw = innerWidth; addEventListener("resize", () => { if (innerWidth !== rw) { rw = innerWidth; soft(); } });
 let tick = 0;
