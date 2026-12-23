@@ -1,0 +1,252 @@
+"use strict";
+const S = window.Store, L = window.Logic, LIB = window.STATIONS, LATE = 60000;
+const $ = s => document.querySelector(s);
+const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const id = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+const mem = { get(k) { try { return JSON.parse(sessionStorage.getItem(k) || localStorage.getItem(k)); } catch (e) { return null; } },
+  set(k, v) { for (const s of [sessionStorage, localStorage]) try { v ? s.setItem(k, JSON.stringify(v)) : s.removeItem(k); } catch (e) {} } };
+const dev = id();
+
+let ev = null, code = "", me = null, screen = "start", online = true, events = null, stopEv = null, stopEvs = null, stopPres = null;
+const ui = { code: "", tab: "layout" }; // wartości pól formularzy, przeżywają odświeżenie ekranu
+
+const stName = s => LIB[s] ? LIB[s].name : s;
+const trains = () => Object.entries((ev && ev.trains) || {}).map(([k, t]) => ({ ...t, id: k })).sort((a, b) => a.no.localeCompare(b.no, "pl", { numeric: true }));
+const late = t => t && S.now() - t > LATE;
+const ago = t => { const s = Math.max(0, Math.round((S.now() - t) / 1000)); return s < 60 ? s + " s" : Math.floor(s / 60) + " min"; };
+
+function toast(m) { const e = $("#toast"); e.textContent = m; e.classList.add("on"); clearTimeout(toast.t); toast.t = setTimeout(() => e.classList.remove("on"), 3500); }
+let ac;
+function beep(n) {
+  try {
+    ac = ac || new AudioContext(); if (ac.state === "suspended") ac.resume();
+    for (let i = 0; i < (n || 1); i++) { const o = ac.createOscillator(), g = ac.createGain(), t = ac.currentTime + i * .25; o.frequency.value = 880; g.gain.setValueAtTime(.25, t); g.gain.exponentialRampToValueAtTime(.001, t + .2); o.connect(g).connect(ac.destination); o.start(t); o.stop(t + .2); }
+  } catch (e) {}
+  try { navigator.vibrate && navigator.vibrate(200); } catch (e) {}
+}
+let lock; async function awake() { try { if (!lock || lock.released) lock = await navigator.wakeLock.request("screen"); } catch (e) {} }
+
+/* ---------- pola formularzy ---------- */
+const inp = (k, a = "") => `<input data-f="${k}" value="${esc(ui[k])}" ${a}>`;
+const sel = (k, opts, a = "") => { if (!opts.some(o => o[0] === String(ui[k] ?? ""))) ui[k] = opts.length ? opts[0][0] : ""; return `<select data-f="${k}" ${a}>${opts.map(o => `<option value="${esc(o[0])}" ${o[0] === String(ui[k]) ? "selected" : ""}>${esc(o[1])}</option>`).join("")}</select>`; };
+const btn = (act, txt, cls = "", d = {}) => `<button type="button" class="${cls}" data-act="${act}" ${Object.entries(d).map(([k, v]) => `data-${k}="${esc(v)}"`).join(" ")}>${esc(txt)}</button>`;
+
+/* ---------- rysunki ---------- */
+function stationSvg(st) {
+  const tr = (LIB[st] || { tracks: [] }).tracks, nar = innerWidth < 600, W = nar ? 440 : 700, q = nar ? 26 : 45, lx = nar ? W / 2 - 62 : W / 2 - 129, bx = nar ? W / 2 + 38 : W / 2 + 20, gap = 46, H = tr.length * gap + 24;
+  const mi = Math.max(0, tr.findIndex(t => t[1] === "main")), y = i => 34 + i * gap;
+  const occ = {}; trains().forEach(t => { if (t.at && t.at.st === st) (occ[t.at.tr] = occ[t.at.tr] || []).push(t.no); });
+  let s = "";
+  tr.forEach(([n, k], i) => {
+    const d = Math.abs(i - mi), x0 = 40 + d * q, x1 = W - 40 - d * q, from = i < mi ? i + 1 : i - 1, o = occ[n], c = o ? "#ff7a5c" : "#d9e4df";
+    const join = Math.max(x0 - 6, d > 1 ? x0 + 34 - q : 0);
+    const p = k === "main" ? `M10 ${y(i)}H${W - 10}` : `M${join} ${y(from)}L${x0 + 30} ${y(i)}H${k === "dead" ? x1 - 60 : x1 - 30}` + (k === "dead" ? `m0 -9v18` : `L${W - join} ${y(from)}`);
+    s += `<path d="${p}" fill="none" stroke="${c}" stroke-width="5" stroke-linejoin="round"/>`;
+    s += `<rect x="${lx - 31}" y="${y(i) - 14}" width="62" height="28" rx="4" fill="#1d2b28"/><text x="${lx}" y="${y(i) + 6}" fill="#d9e4df" font-size="17" text-anchor="middle">tor ${esc(n)}</text>`;
+    if (o) { const label = o.join(", "), w = Math.max(80, label.length * 12 + 24); s += `<rect x="${bx - w / 2}" y="${y(i) - 16}" width="${w}" height="32" rx="5" fill="#ff7a5c"/><text x="${bx}" y="${y(i) + 7}" text-anchor="middle" font-size="20" font-weight="700" fill="#1d1210">${esc(label)}</text>`; }
+  });
+  return `<div class="plan"><svg viewBox="0 0 ${W} ${H + 12}" role="img" aria-label="Schemat: ${esc(stName(st))}">${s}</svg></div>`;
+}
+function netSvg() {
+  const st = Object.keys(ev.stations || {}), ln = Object.values(ev.lines || {}).filter(l => ev.stations[l.a] && ev.stations[l.b]);
+  if (!st.length) return "";
+  const bfs = r => { const d = { [r]: 0 }, q = [r]; let far = r; while (q.length) { const c = q.shift(); far = c; L.neighbours(ln, c).forEach(n => { if (!(n.st in d)) { d[n.st] = d[c] + 1; q.push(n.st); } }); } return { d, far }; };
+  const pos = {}, left = new Set(st); let row0 = 0;
+  while (left.size) {
+    const r = bfs(bfs([...left][0]).far).d, col = {};
+    Object.keys(r).sort((a, b) => r[a] - r[b]).forEach(k => { const c = r[k]; col[c] = col[c] || 0; pos[k] = [c, row0 + col[c]++]; left.delete(k); });
+    row0 += Math.max(...Object.values(col));
+  }
+  const X = k => 90 + pos[k][0] * 190, Y = k => 40 + pos[k][1] * 80, W = Math.max(...st.map(X)) + 90, H = Math.max(...st.map(Y)) + 40;
+  const l = ln.map(e => (e.n > 1 ? [-4, 4] : [0]).map(o => `<line x1="${X(e.a)}" y1="${Y(e.a) + o}" x2="${X(e.b)}" y2="${Y(e.b) + o}" stroke="#14304f" stroke-width="3"/>`).join("")).join("");
+  const n = st.map(k => `<rect x="${X(k) - 72}" y="${Y(k) - 20}" width="144" height="40" rx="6" fill="#14304f"/><text x="${X(k)}" y="${Y(k) + 6}" fill="#fff" text-anchor="middle" font-size="15">${esc(stName(k).slice(0, 18))}</text>`).join("");
+  return `<div class="net"><svg width="${W}" viewBox="0 0 ${W} ${H}" role="img" aria-label="Podgląd układu stacji">${l}${n}</svg></div>`;
+}
+
+/* ---------- ekrany ---------- */
+function head(t, sub, back) { return `<header><h1>${esc(t)}${sub ? `<small>${esc(sub)}</small>` : ""}</h1>${back ? btn(back, back === "leave" ? "Wyjdź" : "Wróć") : ""}</header>` + strips(); }
+function strips() {
+  let s = "";
+  if (!online) s += `<div class="strip bad">Brak połączenia. Zmiany nie docierają do innych stacji.</div>`;
+  if (S.demo) s += `<div class="strip">Tryb demo: dane zostają na tym urządzeniu. Kod imprezy: DEMO</div>`;
+  const m = /DyzurnyApp\/(\d+)/.exec(navigator.userAgent);
+  if (m && +m[1] < window.APK_LATEST) s += `<div class="strip">Jest nowa wersja aplikacji. <a href="${esc(window.APK_URL)}" target="_blank" rel="noopener">Pobierz</a></div>`;
+  return s;
+}
+const V = {
+  start: () => head("Dyżurny ruchu") + `<main class="narrow"><section><h2>Dołącz do imprezy</h2><label>Kod imprezy ${inp("code", 'autocapitalize="characters" autocomplete="off" maxlength="12"')}</label><p></p>${btn("join", "Dalej", "pri")}</section><section>${btn("admin", "Panel administratora", "link")}</section></main>`,
+  who: () => {
+    const p = Object.entries(ev.people || {}).sort((a, b) => a[1].name.localeCompare(b[1].name, "pl"));
+    return head(ev.meta.name, "Kim jesteś?", "home") + `<main><section>${p.length ? `<div class="people">${p.map(([k, x]) => `<button type="button" data-act="pick" data-id="${esc(k)}">${esc(x.name)}<small>${x.role === "disp" ? esc("Dyżurny: " + stName(x.st)) : "Maszynista"}</small></button>`).join("")}</div>` : `<div class="empty">Administrator nie dodał jeszcze uczestników.</div>`}</section>
+    <section><h2>Nie ma cię na liście?</h2><div class="row"><label>Imię ${inp("guest", 'maxlength="40"')}</label>${btn("guest", "Wejdź jako maszynista")}</div></section></main>`;
+  },
+  disp: () => {
+    const st = me.st, all = trains(), nb = L.neighbours(ev.lines, st), tr = (LIB[st] || { tracks: [] }).tracks;
+    const ask = all.filter(t => t.clr && t.clr.to === st && t.clr.s === "asked"), inc = all.filter(t => t.leg && t.leg.to === st),
+      soon = all.filter(t => t.clr && t.clr.to === st && t.clr.s === "granted"), here = all.filter(t => t.at && t.at.st === st), out = all.filter(t => t.leg && t.leg.from === st);
+    const num = t => `<div class="top"><span><span class="num">${esc(t.no)}</span> ${esc(t.note)}</span><span class="muted">${esc(t.driver)}</span></div>`;
+    const lt = (a, b, n) => (nb.find(x => x.st === (a === st ? b : a)) || {}).n > 1 ? `, tor szlakowy ${n}` : "";
+    const onward = t => {
+      const c = t.clr;
+      if (!nb.length) return `<p class="muted">Ta stacja nie ma jeszcze szlaków.</p>`;
+      if (!c || c.s === "refused") {
+        const kt = "to_" + t.id, kl = "lt_" + t.id, opts = nb.filter(n => !(t.leg && t.leg.from === n.st && nb.length > 1)).map(n => [n.st, stName(n.st)]);
+        const s = sel(kt, opts), n = nb.find(x => x.st === ui[kt]), two = n && n.n > 1, ls = two ? sel(kl, [["1", "1"], ["2", "2"]]) : "";
+        const busy = L.onLine(ev.trains, st, ui[kt], two ? +ui[kl] : 1);
+        return (c ? `<p class="warn">${esc(stName(c.to))}: odmowa.</p>` : "") + `<div class="row"><label>Kierunek ${s}</label>${two ? `<label>Tor szlakowy ${ls}</label>` : ""}</div><label class="check"><input type="checkbox" data-f="ps_${t.id}" ${ui["ps_" + t.id] ? "checked" : ""}> Przelot bez zatrzymania</label>${busy.length ? `<p class="warn">Na szlaku jest pociąg ${esc(busy.map(b => b.no).join(", "))}.</p>` : ""}<div class="row">${btn("ask", "Zapytaj o drogę", "pri", { id: t.id })}</div>`;
+      }
+      if (c.s === "asked") return `<p>Czekam na zgodę: <b>${esc(stName(c.to))}</b> (${ago(c.t)})</p><div class="row">${btn("cancel", "Wycofaj pytanie", "", { id: t.id })}</div>`;
+      return `<p class="ok">${esc(stName(c.to))}: droga wolna${lt(st, c.to, c.lt)}.</p><div class="row">${btn("depart", t.leg ? "Przejechał, zgłoś odjazd" : "Zgłoś odjazd", "go", { id: t.id })}${btn("cancel", "Rezygnuję", "", { id: t.id })}</div>`;
+    };
+    const cls = t => { const c = t.clr; return c && c.from === st && c.s === "asked" ? (late(c.t) ? "late" : "wait") : ""; };
+    const occ = n => all.find(t => t.at && t.at.st === st && t.at.tr === n);
+    const freeFirst = tr.map(([n]) => [n, "tor " + n + (occ(n) ? ` (zajęty: ${occ(n).no})` : "")]);
+    const preset = t => { const k = "tr_" + t.id; if (!ui[k]) { const f = tr.find(([n]) => !occ(n)); if (f) ui[k] = f[0]; } return sel(k, freeFirst); };
+    return head(stName(st), "Dyżurny: " + me.name, "leave") + `<main class="desk">
+    <section class="full">${stationSvg(st)}${LIB[st] && LIB[st].example ? `<p class="muted">Układ torów jest przykładowy.</p>` : ""}</section>
+    <section><h2>Do ciebie</h2><div class="list">
+    ${ask.map(t => `<div class="train ${late(t.clr.t) ? "late" : "wait"}">${num(t)}<p><b>${esc(stName(t.clr.from))}</b> pyta o ${t.clr.pass ? "<b>przelot</b>" : "drogę"}${lt(t.clr.from, st, t.clr.lt)} (${ago(t.clr.t)})</p><div class="row">${btn("yes", "Droga wolna", "go", { id: t.id })}${btn("no", "Odmawiam", "no", { id: t.id })}</div></div>`).join("")}
+    ${inc.map(t => `<div class="train ${!t.leg.ack ? (late(t.leg.t) ? "late" : "wait") : cls(t)}">${num(t)}<p>Jedzie z: <b>${esc(stName(t.leg.from))}</b>${lt(t.leg.from, st, t.leg.lt)}${t.leg.pass ? ", <b>przelot</b>" : ""} (${ago(t.leg.t)})</p>${!t.leg.ack ? `<div class="row">${btn("ack", "Potwierdzam odjazd", "go", { id: t.id })}</div>` : `<div class="row"><label>Przyjmij na ${preset(t)}</label>${btn("arrive", "Przyjechał", "go", { id: t.id })}</div>${t.leg.pass || t.clr ? onward(t) : ""}`}</div>`).join("")}
+    ${soon.map(t => `<div class="train">${num(t)}<p class="muted">Dałeś zgodę: ${esc(stName(t.clr.from))}. Czeka na odjazd.</p></div>`).join("")}
+    ${ask.length + inc.length + soon.length ? "" : `<div class="empty">Nic nie nadjeżdża.</div>`}</div></section>
+    <section><h2>Na stacji</h2><div class="list">
+    ${here.map(t => `<div class="train ${cls(t)}">${num(t)}<label>Stoi na <select data-act2="track" data-id="${esc(t.id)}">${[["", "tor nieokreślony"], ...tr.map(([n]) => [n, "tor " + n])].map(o => `<option value="${esc(o[0])}" ${o[0] === t.at.tr ? "selected" : ""}>${esc(o[1])}</option>`).join("")}</select></label>${onward(t)}<div>${btn("finish", "Zakończ bieg pociągu", "link", { id: t.id })}</div></div>`).join("") || `<div class="empty">Brak pociągów na stacji.</div>`}
+    ${out.map(t => `<div class="train ${!t.leg.ack ? (late(t.leg.t) ? "late" : "wait") : ""}">${num(t)}<p>Odjechał do: <b>${esc(stName(t.leg.to))}</b> (${ago(t.leg.t)})</p><p class="${t.leg.ack ? "ok" : ""}">${t.leg.ack ? "Odjazd potwierdzony, w drodze." : "Czekam na potwierdzenie."}</p></div>`).join("")}
+    </div></section>
+    <section class="full"><h2>Wprowadź pociąg na tę stację</h2>${readyForm(st)}</section></main>`;
+  },
+  driver: () => {
+    const mine = trains().filter(t => t.driver === me.name && L.state(t) !== "plan");
+    const desc = t => t.at ? `Stoi: ${stName(t.at.st)}${t.at.tr ? ", tor " + t.at.tr : ""}` : `W drodze: ${stName(t.leg.from)} → ${stName(t.leg.to)}`;
+    const sig = t => { const c = t.clr; return !c ? (t.at ? "Czekaj na dyżurnego." : "") : c.s === "granted" ? `<span class="ok">Droga wolna do: ${esc(stName(c.to))}. Ruszaj na polecenie dyżurnego.</span>` : c.s === "asked" ? `Dyżurny pyta o drogę do: ${esc(stName(c.to))}.` : `<span class="warn">Odmowa: ${esc(stName(c.to))}. Czekaj.</span>`; };
+    return head(me.name, "Maszynista", "leave") + `<main class="desk"><section><h2>Moje pociągi</h2><div class="list">${mine.map(t => `<div class="train"><span><span class="num">${esc(t.no)}</span> ${esc(t.note)}</span><p>${esc(desc(t))}</p><p>${sig(t)}</p></div>`).join("") || `<div class="empty">Nie masz jeszcze pociągu na makiecie. Zgłoś go w formularzu.</div>`}</div></section><section><h2>Zgłoś gotowy pociąg</h2>${readyForm(null)}</section></main>`;
+  },
+  login: () => head("Panel administratora", "", "home") + `<main class="narrow"><section><label>E-mail ${inp("email", 'type="email" autocomplete="username"')}</label><p></p><label>Hasło <input id="pw" type="password" autocomplete="current-password"></label><p></p>${btn("login", "Zaloguj", "pri")}</section></main>`,
+  events: () => head("Imprezy", "Panel administratora", "home") + `<main class="narrow"><section>${Object.entries(events || {}).sort((a, b) => (b[1].meta?.t || 0) - (a[1].meta?.t || 0)).map(([k, e]) => `<div class="item"><span><b>${esc(e.meta?.name)}</b><br><span class="muted">Kod: ${esc(k)}</span></span>${btn("open", "Otwórz", "", { id: k })}</div>`).join("") || `<div class="empty">Nie ma jeszcze żadnej imprezy.</div>`}</section>
+  <section><h2>Nowa impreza</h2><label>Nazwa ${inp("evname", 'maxlength="60"')}</label><p></p>${btn("newev", "Utwórz imprezę", "pri")}</section>${S.demo ? "" : `<section>${btn("logout", "Wyloguj", "link")}</section>`}</main>`,
+  admin: () => {
+    const st = Object.keys(ev.stations || {}), so = st.map(s => [s, stName(s)]), tab = ui.tab;
+    const tabs = [["layout", "Układ"], ["people", "Ludzie"], ["trains", "Pociągi"], ["live", "Podgląd"]];
+    const B = {
+      layout: () => `<section><h2>Stacje</h2>${st.map(s => `<div class="item"><span>${esc(stName(s))}</span>${btn("delst", "Usuń", "no", { id: s })}</div>`).join("")}${(() => { const o = Object.keys(LIB).filter(k => !st.includes(k)).map(k => [k, LIB[k].name]); return o.length ? `<div class="row"><label>Z biblioteki ${sel("addst", o)}</label>${btn("addst", "Dodaj stację")}</div>` : ""; })()}</section>
+      <section><h2>Szlaki</h2>${Object.entries(ev.lines || {}).map(([k, l]) => `<div class="item"><span>${esc(stName(l.a))} – ${esc(stName(l.b))}${l.n > 1 ? " (dwutorowy)" : ""}</span>${btn("delln", "Usuń", "no", { id: k })}</div>`).join("")}${so.length > 1 ? `<div class="row"><label>Od ${sel("la", so)}</label><label>Do ${sel("lb", so)}</label><label>Tory ${sel("ln", [["1", "jeden"], ["2", "dwa"]])}</label>${btn("addln", "Dodaj szlak")}</div>` : `<p class="muted">Dodaj co najmniej dwie stacje.</p>`}</section><section class="full"><h2>Podgląd układu</h2>${netSvg() || `<div class="empty">Pusto.</div>`}</section>`,
+      people: () => `<section><h2>Uczestnicy</h2>${Object.entries(ev.people || {}).map(([k, p]) => `<div class="item"><span><b>${esc(p.name)}</b><br><span class="muted">${p.role === "disp" ? "Dyżurny: " + esc(stName(p.st)) : "Maszynista"}</span></span>${btn("delpp", "Usuń", "no", { id: k })}</div>`).join("") || `<div class="empty">Nikogo jeszcze nie ma.</div>`}</section><section><h2>Dodaj osobę</h2><label>Imię ${inp("pname", 'maxlength="40"')}</label><div class="row"><label>Rola ${sel("prole", [["disp", "Dyżurny"], ["driver", "Maszynista"]])}</label>${ui.prole === "disp" ? `<label>Stacja ${sel("pst", so)}</label>` : ""}</div><p></p>${btn("addpp", "Dodaj", "pri")}</section>`,
+      trains: () => `<section><h2>Lista pociągów</h2>${trains().map(t => `<div class="item"><span><b>${esc(t.no)}</b> ${esc(t.note)}</span>${btn("deltr", "Usuń", "no", { id: t.id })}</div>`).join("") || `<div class="empty">Lista jest pusta.</div>`}</section><section><h2>Dodaj pociągi</h2><label>Jeden w wierszu: numer, potem opis <textarea data-f="bulk" rows="8" placeholder="1234 osobowy&#10;44012 towarowy">${esc(ui.bulk)}</textarea></label><p></p>${btn("bulk", "Dodaj do listy", "pri")}</section>`,
+      live: () => { const on = Object.values(ev.presence || {}); return `<section class="full">${netSvg()}</section><section><h2>Pociągi na makiecie</h2>${trains().filter(t => L.state(t) !== "plan").map(t => `<div class="item"><span><b>${esc(t.no)}</b> ${esc(t.driver)}<br><span class="muted">${esc(t.at ? stName(t.at.st) + (t.at.tr ? ", tor " + t.at.tr : "") : stName(t.leg.from) + " → " + stName(t.leg.to))}</span></span>${btn("finish", "Zdejmij", "no", { id: t.id })}</div>`).join("") || `<div class="empty">Makieta jest pusta.</div>`}</section><section><h2>Połączeni</h2><p>${S.demo ? "Niedostępne w trybie demo." : esc(on.map(o => o.name).join(", ") || "Nikt.")}</p><h2>Dziennik</h2>${Object.values(ev.log || {}).sort((a, b) => b.t - a.t).slice(0, 40).map(l => `<div class="item"><span>${esc(l.m)}</span><span class="muted">${new Date(l.t).toLocaleTimeString("pl", { hour: "2-digit", minute: "2-digit" })}</span></div>`).join("") || `<p class="muted">Jeszcze nic się nie wydarzyło.</p>`}</section>`; }
+    };
+    return head(ev.meta.name, "Kod imprezy: " + code, "toevents") + `<main class="desk"><nav class="full">${tabs.map(t => `<button type="button" data-act="tab" data-id="${t[0]}" aria-current="${t[0] === tab}">${t[1]}</button>`).join("")}</nav>${B[tab]()}</main>`;
+  },
+  gone: () => head("Dyżurny ruchu", "", "home") + `<main class="narrow"><div class="empty">Tej imprezy już nie ma.</div></main>`
+};
+function readyForm(st) {
+  const free = trains().filter(t => L.state(t) === "plan"), so = Object.keys(ev.stations || {}).map(s => [s, stName(s)]);
+  if (!so.length) return `<div class="empty">Administrator nie ustawił jeszcze stacji.</div>`;
+  const pick = sel("rt", [...free.map(t => [t.id, t.no + (t.note ? " " + t.note : "")]), ["new", "Inny numer…"]]), stSel = st ? "" : `<label>Stacja ${sel("rst", so)}</label>`, s = st || ui.rst;
+  return `<div class="row"><label>Pociąg ${pick}</label>${ui.rt === "new" ? `<label>Numer ${inp("rno", 'maxlength="20" autocomplete="off"')}</label>` : ""}${stSel}<label>Tor ${sel("rtr", [["", "nie wiem"], ...((LIB[s] || { tracks: [] }).tracks.map(([n]) => [n, "tor " + n]))])}</label>${btn("ready", "Pociąg gotowy", "pri", { st: st || "" })}</div>`;
+}
+
+function render() {
+  if (["who", "disp", "driver", "admin"].includes(screen) && !(ev && ev.meta)) screen = "gone";
+  const a = document.activeElement, k = a && a.dataset && a.dataset.f, pos = k && a.selectionStart, pw = $("#pw") && $("#pw").value, pwf = a && a.id === "pw", tx = $(".plan") ? $(".plan").scrollLeft : 0;
+  $("#app").innerHTML = V[screen]();
+  if (k) { const n = $(`[data-f="${CSS.escape(k)}"]`); if (n) { n.focus({ preventScroll: true }); try { n.setSelectionRange(pos, pos); } catch (e) {} } }
+  if ($("#pw")) { $("#pw").value = pw || ""; if (pwf) $("#pw").focus(); }
+  if ($(".plan")) $(".plan").scrollLeft = tx;
+}
+// nie przerysowuj, gdy ktoś ma rozwiniętą listę wyboru
+let dirty = false;
+const soft = () => { const a = document.activeElement; if (a && a.tagName === "SELECT") dirty = true; else render(); };
+document.addEventListener("focusout", () => setTimeout(() => { if (dirty) { dirty = false; soft(); } }, 0));
+
+/* ---------- zdarzenia ---------- */
+let prev = null;
+function alerts() {
+  if (screen !== "disp" && screen !== "driver") { prev = null; return; }
+  const now = {};
+  trains().forEach(t => {
+    const c = t.clr, l = t.leg;
+    if (screen === "disp") {
+      if (c && c.to === me.st && c.s === "asked") now[t.id + "a" + c.t] = 2;
+      if (c && c.from === me.st && c.s !== "asked") now[t.id + c.s + c.t] = 1;
+      if (l && l.to === me.st && !l.ack) now[t.id + "d" + l.t] = 2;
+      if (l && l.from === me.st && l.ack) now[t.id + "k" + l.t] = 1;
+    } else if (t.driver === me.name && c && c.s !== "asked") now[t.id + c.s + c.t] = 1;
+  });
+  if (prev) { const n = Object.keys(now).filter(k => !(k in prev)); if (n.length) beep(Math.max(...n.map(k => now[k]))); }
+  prev = now;
+}
+function watchEvent(c, then) {
+  if (stopEv) stopEv(); code = c; let first = true; prev = null;
+  stopEv = S.watch("events/" + c, v => { ev = v; if (first) { first = false; then(!!(v && v.meta)); } else { alerts(); soft(); } }, () => { toast("Brak dostępu do tej imprezy."); });
+}
+function go(s) { screen = s; prev = null; alerts(); render(); window.scrollTo(0, 0); }
+function enter(p) {
+  me = p; mem.set("dyzurny-me", { code, p }); go(p.role === "disp" ? "disp" : "driver"); awake();
+  if (stopPres) stopPres(); stopPres = S.presence(`events/${code}/presence/${dev}`, { name: p.name });
+}
+const log = m => S.set(`events/${code}/log/${id()}`, { t: S.now(), m: m.slice(0, 200) }).catch(() => {});
+async function move(tid, fn, msg) {
+  const t = ev.trains[tid]; if (!t) return;
+  const ok = await S.tx(`events/${code}/trains/${tid}`, fn);
+  if (!ok) return toast("Stan pociągu zmienił się w międzyczasie. Sprawdź jeszcze raz.");
+  if (msg) log(`${t.no}: ${msg}`);
+}
+const P = p => `events/${code}/${p}`;
+const A = {
+  async join() { const c = (ui.code || "").trim().toUpperCase(); if (!/^[A-Z0-9]{3,12}$/.test(c)) return toast("Wpisz kod imprezy."); await S.join(); watchEvent(c, ok => ok ? go("who") : toast("Nie ma imprezy o takim kodzie.")); },
+  home() { if (stopEv) stopEv(); stopEv = null; ev = null; go("start"); },
+  leave() { if (stopPres) stopPres(); stopPres = null; me = null; mem.set("dyzurny-me", null); go("who"); },
+  pick(d) { const p = ev.people[d.id]; enter({ name: p.name, role: p.role, st: p.st || null }); },
+  guest() { const n = (ui.guest || "").trim(); if (!n) return toast("Wpisz imię."); enter({ name: n, role: "driver", st: null }); },
+  async admin() { if (await S.isAdmin()) A._events(); else go("login"); },
+  async login() { try { await S.loginAdmin((ui.email || "").trim(), $("#pw").value); $("#pw").value = ""; A._events(); } catch (e) { toast("Nie udało się zalogować. Sprawdź e-mail i hasło."); } },
+  async logout() { if (stopEvs) stopEvs(); stopEvs = null; await S.logout(); go("start"); },
+  _events() { if (stopEvs) stopEvs(); stopEvs = S.watch("events", v => { events = v; if (screen === "events") soft(); }, () => toast("To konto nie ma uprawnień administratora.")); go("events"); },
+  toevents() { if (stopEv) stopEv(); stopEv = null; A._events(); },
+  open(d) { ui.tab = "layout"; watchEvent(d.id, () => go("admin")); },
+  async newev() { const n = (ui.evname || "").trim(); if (!n) return toast("Wpisz nazwę imprezy."); const ab = "ABCDEFGHJKLMNPRSTUWXYZ23456789", r = crypto.getRandomValues(new Uint32Array(6)), c = [...r].map(x => ab[x % ab.length]).join(""); await S.set(`events/${c}/meta`, { name: n, t: S.now() }); ui.evname = ""; A.open({ id: c }); },
+  tab(d) { ui.tab = d.id; render(); },
+  addst() { return S.set(P("stations/" + ui.addst), true); },
+  delst(d) { if (trains().some(t => (t.at && t.at.st === d.id) || (t.leg && (t.leg.from === d.id || t.leg.to === d.id)))) return toast("Na tej stacji jest pociąg. Najpierw go zdejmij."); const u = { ["stations/" + d.id]: null }; Object.entries(ev.lines || {}).forEach(([k, l]) => { if (l.a === d.id || l.b === d.id) u["lines/" + k] = null; }); Object.entries(ev.people || {}).forEach(([k, p]) => { if (p.st === d.id) u["people/" + k] = null; }); return S.update("events/" + code, u); },
+  addln() { if (ui.la === ui.lb) return toast("Wybierz dwie różne stacje."); if (L.neighbours(ev.lines, ui.la).some(n => n.st === ui.lb)) return toast("Taki szlak już jest."); return S.set(P("lines/" + id()), { a: ui.la, b: ui.lb, n: +ui.ln }); },
+  delln: d => S.remove(P("lines/" + d.id)),
+  async addpp() { const n = (ui.pname || "").trim(); if (!n) return toast("Wpisz imię."); if (Object.values(ev.people || {}).some(p => p.name.toLowerCase() === n.toLowerCase())) return toast("Takie imię już jest. Dodaj np. pierwszą literę nazwiska."); if (ui.prole === "disp" && !ui.pst) return toast("Najpierw dodaj stację w zakładce Układ."); ui.pname = ""; await S.set(P("people/" + id()), { name: n, role: ui.prole, st: ui.prole === "disp" ? ui.pst : null }); },
+  delpp: d => S.remove(P("people/" + d.id)), deltr: d => { if (L.state(ev.trains[d.id]) !== "plan") return toast("Ten pociąg jest na makiecie. Zdejmij go w zakładce Podgląd."); return S.remove(P("trains/" + d.id)); },
+  async bulk() { const have = new Set(trains().map(t => t.no)), u = {}; let dup = 0; (ui.bulk || "").split("\n").forEach(l => { const m = /^\s*([^\s,;]{1,20})[\s,;]*(.*)$/.exec(l); if (!m) return; if (have.has(m[1])) return dup++; have.add(m[1]); u["trains/" + id()] = { no: m[1], note: m[2].trim().slice(0, 80) }; }); const n = Object.keys(u).length; if (n) await S.update("events/" + code, u); ui.bulk = ""; toast(`Dodano: ${n}${dup ? `, pominięto powtórzone: ${dup}` : ""}`); render(); },
+  async ready(d) {
+    const st = d.st || ui.rst, tr = ui.rtr, drv = me.role === "driver" ? me.name : null; let tid = ui.rt;
+    if (tid === "new") { const no = (ui.rno || "").trim(); if (!no) return toast("Wpisz numer pociągu."); const x = trains().find(t => t.no === no); if (x && L.state(x) !== "plan") return toast("Pociąg o tym numerze jest już na makiecie."); if (x) tid = x.id; else { tid = id(); await S.set(P("trains/" + tid), { no, note: "" }); ev.trains = ev.trains || {}; ev.trains[tid] = ev.trains[tid] || { no }; } }
+    await move(tid, t => L.ready(t, st, tr, drv), "gotowy, " + stName(st)); ui.rno = ""; ui.rt = null; render();
+  },
+  ask: d => { const to = ui["to_" + d.id], n = L.neighbours(ev.lines, me.st).find(x => x.st === to), ps = ui["ps_" + d.id], lt = n && n.n > 1 ? +ui["lt_" + d.id] : 1; return move(d.id, t => L.ask(t, me.st, to, lt, ps, S.now()), `${stName(me.st)} pyta ${stName(to)}${ps ? " (przelot)" : ""}`); },
+  yes: d => move(d.id, t => L.answer(t, me.st, true, S.now()), `${stName(me.st)}: droga wolna`),
+  no: d => move(d.id, t => L.answer(t, me.st, false, S.now()), `${stName(me.st)}: odmowa`),
+  cancel: d => move(d.id, t => L.cancel(t, me.st), `${stName(me.st)} wycofuje pytanie`),
+  async depart(d) { await move(d.id, t => L.depart(t, me.st, S.now()), `odjazd, ${stName(me.st)}`); delete ui["ps_" + d.id]; },
+  ack: d => move(d.id, t => L.ack(t, me.st), `${stName(me.st)} potwierdza odjazd`),
+  async arrive(d) { const tr = ui["tr_" + d.id]; await move(d.id, t => L.arrive(t, me.st, tr), `przyjazd, ${stName(me.st)}, tor ${tr}`); delete ui["tr_" + d.id]; },
+  finish: d => move(d.id, t => L.finish(t), "koniec biegu")
+};
+document.addEventListener("click", async e => {
+  const b = e.target.closest("[data-act]"); if (!b || b.disabled) return; b.disabled = true;
+  try { await A[b.dataset.act](b.dataset); } catch (x) { console.error(x); toast("Nie udało się zapisać. Sprawdź połączenie."); } finally { b.disabled = false; }
+});
+document.addEventListener("input", e => { const k = e.target.dataset.f; if (k) ui[k] = e.target.type === "checkbox" ? e.target.checked : e.target.value; });
+document.addEventListener("change", e => {
+  const d = e.target.dataset; if (e.target.tagName === "SELECT") { e.target.blur(); dirty = false; }
+  if (d.act2 === "track") { const v = e.target.value; move(d.id, t => L.track(t, me.st, v), v ? "tor " + v : ""); } else if (e.target.tagName === "SELECT") render();
+});
+document.addEventListener("keydown", e => { if (e.key !== "Enter" || e.target.tagName !== "INPUT") return; const act = { code: "join", guest: "guest", evname: "newev", pname: "addpp", rno: "ready" }[e.target.dataset.f] || (e.target.id === "pw" && "login"); if (act) { const b = $(`[data-act="${act}"]`); if (b) b.click(); } });
+document.addEventListener("visibilitychange", () => { if (!document.hidden && me) awake(); });
+let rw = innerWidth; addEventListener("resize", () => { if (innerWidth !== rw) { rw = innerWidth; soft(); } });
+let tick = 0;
+setInterval(() => {
+  if (screen !== "disp") return; soft();
+  if (++tick % 3 === 0 && trains().some(t => (t.clr && t.clr.to === me.st && t.clr.s === "asked" && late(t.clr.t)) || (t.leg && t.leg.to === me.st && !t.leg.ack && late(t.leg.t)))) beep(3);
+}, 5000);
+
+S.online(v => { online = v; if (screen !== "start" || v) soft(); });
+if (S.demo) ui.code = "DEMO";
+render();
+(async () => { const s = mem.get("dyzurny-me"); if (s && s.code) { ui.code = s.code; try { await S.join(); watchEvent(s.code, ok => ok ? enter(s.p) : go("start")); } catch (e) {} } })();
+if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(() => {});

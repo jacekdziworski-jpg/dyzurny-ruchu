@@ -1,0 +1,7 @@
+{
+  "appId": "ie.fremo.dyzurny",
+  "appName": "Dyżurny ruchu",
+  "webDir": "www",
+  "appendUserAgent": "DyzurnyApp/1",
+  "server": { "url": "https://jacekdziworski-jpg.github.io/dyzurny-ruchu/", "cleartext": false }
+}
