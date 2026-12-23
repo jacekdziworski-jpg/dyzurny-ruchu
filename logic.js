@@ -46,6 +46,15 @@
     finish(t) {
       const n = { ...t }; delete n.at; delete n.leg; delete n.clr; return n;
     },
+    // kto zajmuje tor na stacji (bez pociągu "skip")
+    onTrack(trains, st, tr, skip) {
+      return Object.entries(trains || {}).filter(([k, t]) => k !== skip && t.at && t.at.st === st && t.at.tr === tr).map(e => e[1])[0];
+    },
+    // pociągi, które stoją na stacji; z "coming" także te, które jadą do niej lub mają już zgodę na wjazd
+    using(trains, st, coming, skip) {
+      return Object.entries(trains || {}).filter(([k, t]) => k !== skip && ((t.at && t.at.st === st) ||
+        (coming && ((t.leg && t.leg.to === st) || (t.clr && t.clr.to === st && t.clr.s === "granted"))))).map(e => e[1]);
+    },
     neighbours(lines, st) {
       return Object.values(lines || {}).flatMap(l => l.a === st ? [{ st: l.b, n: l.n || 1 }] : l.b === st ? [{ st: l.a, n: l.n || 1 }] : []);
     },
