@@ -46,6 +46,12 @@
     finish(t) {
       const n = { ...t }; delete n.at; delete n.leg; delete n.clr; return n;
     },
+    // pola pociągu do wyczyszczenia, gdy znika stacja st: pociąg na niej albo na szlaku od niej lub do niej wraca na listę,
+    // a pociąg stojący gdzie indziej traci tylko pytanie lub zgodę związaną z tą stacją
+    evict(t, st) {
+      const on = x => x && (x.from === st || x.to === st);
+      return (t.at && t.at.st === st) || on(t.leg) ? ["at", "leg", "clr"] : on(t.clr) ? ["clr"] : [];
+    },
     // kto zajmuje tor na stacji (bez pociągu "skip")
     onTrack(trains, st, tr, skip) {
       return Object.entries(trains || {}).filter(([k, t]) => k !== skip && t.at && t.at.st === st && t.at.tr === tr).map(e => e[1])[0];
